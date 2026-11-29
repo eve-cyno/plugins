@@ -21,7 +21,7 @@ are the API's own declarations, under the MIT licence in that folder.
 | `plugin.json` | The manifest: id, name, version, the API range (`^1.30`), the main page, what the plugin contributes. |
 | `src/main.ts` | The typed entry. It reads the `eveCyno` global the host injects and uses the theme, commands and tile namespaces. |
 | `static/` | `main.html` and `style.css`: copied as they are into the plugin folder. |
-| `types/eve-cyno-plugin-api/` | The plugin API's declarations (1.30.0), so the project builds without the npm package `@eve-cyno/plugin-api` (1.30.0 goes to npm with the first app release that carries API 1.30.0; 1.29.0 there has the same declarations). |
+| `types/eve-cyno-plugin-api/` | The plugin API's declarations (1.30.0), so the project builds without the npm package `@eve-cyno/plugin-api` (npm has 1.31.0, a superset of these 1.30.0 declarations). |
 | `test/` | `node --test` tests of the manifest. Add yours here. |
 | `entry/{{id}}.json` | The index entry stub: what the plugin's Marketplace listing says. |
 | `scripts/` | The build, the archive, the entry and the check scripts the commands below run. |
@@ -43,7 +43,7 @@ After each `npm run build`, press "Reload": the build deletes and re-creates the
 
 ## Submit it
 
-The public index is not live yet, so there is nothing to submit to today. When it is, you open a pull request to `eve-cyno/plugins`
+To get it into the public index you open a pull request to `eve-cyno/plugins`
 that adds `entries/{{id}}.json` (your filled-in entry) and nothing else; its checks and a review decide. Add your GitHub login to
 `maintainers` in the entry first, and `provenance` if you build the archive in a public workflow.
 
