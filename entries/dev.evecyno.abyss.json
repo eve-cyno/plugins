@@ -13,6 +13,24 @@
   "source": null,
   "versions": [
     {
+      "version": "0.1.2",
+      "released": "2026-11-30",
+      "changes": "Move overlay: drag the overlay to any position on any monitor and change its width; opacity 20 to 100 %; a separate default spot; position settings first on the page; attribution shown as plain text.",
+      "engines": "^1.29",
+      "permissions": {
+        "gameEvents": [
+          "combat",
+          "ewar",
+          "notice"
+        ],
+        "overlays": true,
+        "hotkeys": true
+      },
+      "url": "https://downloads.eve-cyno.dev/plugins/dev.evecyno.abyss/0.1.2/dev.evecyno.abyss-0.1.2.zip",
+      "sha256": "27770ab5a71345044f8080e32c48d002a021415b95cf06339526b4357654e93e",
+      "size": 207965
+    },
+    {
       "version": "0.1.1",
       "released": "2026-11-29",
       "changes": "The Leshak family note says the Starving ones do not repair; the weather, tier and family notes are checked against the live EVE University wiki.",
