@@ -1,5 +1,5 @@
 // tools/lib/yamlsub.mjs: a strict reader for the YAML subset this repository's workflow files are written in (static tests C-WF1 to
-// C-WF12, tools/test/workflows.test.mjs). It reads block mappings, block sequences, one-line plain and quoted scalars, flow sequences
+// C-WF13, tools/test/workflows.test.mjs). It reads block mappings, block sequences, one-line plain and quoted scalars, flow sequences
 // of plain words and literal block scalars (`|`, `|-`). It refuses everything else: tabs, carriage returns, U+0085, U+2028 and
 // U+2029 (line breaks to YAML 1.1 readers such as YamlDotNet), U+FEFF (a byte order mark) on any line, anchors, aliases, tags, flow
 // mappings, folded scalars, scalars over several lines, duplicate keys, a sequence at its key's own indentation, document markers.

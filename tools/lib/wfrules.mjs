@@ -905,7 +905,8 @@ function* envsOf(f, w) {
  *   (each step's name and SHA-256, in order). So every run line, flag (upload.mjs's --target, --key, --prefix, ...), env, with
  *   and if of upload is the one read here; the field checks above give the clearer message for the changes they see.
  * - Every job's env exactly JOB_ENVS, none for a job not named there: build's TARGET and REPAIR, sign's and sign-test's HEAD_*,
- *   upload's, verify's TARGET. A build that makes a production head on a run dispatched for test fails here.
+ *   upload's, verify's TARGET. A step-level env override (a production TARGET on one step of a run dispatched for test) passes
+ *   these rules; upload.mjs's prefix check refuses it at run time.
  * Not covered: the code the steps run and the files it reads, which are the repository's content at github.sha and not read by
  * these rules: tools/publish/wait-sign.mjs, upload.mjs, tools/vendor-host.mjs, the tools/lib files they import, package-lock.json
  * for npm ci, and any file the pinned actions read (package.json for setup-node, for example). Not pinned either: the steps of
