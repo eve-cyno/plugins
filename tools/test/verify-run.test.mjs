@@ -43,7 +43,7 @@ const T_TREE = { entries: [pluginEntry([V100])], revoked: [GONE], files: { 'pack
 /** <B>, the run's commit: two versions and a theme added, and package-lock.json changed. */
 const B_TREE = { entries: [pluginEntry([V110, V100]), themeEntry([VDUSK])], revoked: [GONE], files: { 'package-lock.json': '{"lockfileVersion":3}\n' } };
 
-let W, P, server, current = null, signer, PUB, KEYS, BIN;
+let W, P, server, current = null, onLive = null, onRequest = null, signer, PUB, BIN;
 let repo, TREV, BREV, SREV, trustedT, trustedS, trustedB;
 const live = {}; // name -> { objects, generated, headSha }
 
@@ -80,13 +80,14 @@ before(async () => {
   W = tempDir('verify-run');
   BIN = makeGhStub(temps);
   for (const a of [A100, A110, A120, DUSK]) cacheArchive(path.join(W, 'cache'), a);
-  server = await serveBucket(() => current);
+  // onLive runs once, at the first request to the live side of a case (a newer run that shows up only after the live head is read);
+  // onRequest runs before every request of a case.
+  server = await serveBucket(() => { onRequest?.(); const f = onLive; onLive = null; f?.(); return current; });
   P = `http://127.0.0.1:${server.port}/v1/`;
   signer = throwawaySigner();
   PUB = path.join(W, 'index.pub');
   fs.writeFileSync(PUB, signer.pubText);
-  KEYS = indexKeys([PUB]).keys;
-  assert.ok(KEYS);
+  assert.ok(indexKeys([PUB]).keys);
 
   repo = path.join(W, 'repo');
   fs.mkdirSync(repo);
@@ -113,6 +114,9 @@ before(async () => {
   await publish('MISS', { ...B_TREE, entries: [pluginEntry([V100]), themeEntry([VDUSK])] });
   await publish('EXTRA', { ...B_TREE, entries: [pluginEntry([V120, V110, V100]), themeEntry([VDUSK])] });
   await publish('NOREV', { ...B_TREE, revoked: [] });
+  await new Promise((r) => setTimeout(r, 5));
+  await publish('B2', B_TREE);
+  assert.notEqual(live.B2.generated, live.B.generated);
 });
 after(() => { server?.close(); cleanup(); for (const t of temps) fs.rmSync(t, { recursive: true, force: true }); });
 
@@ -134,11 +138,11 @@ const JOBS = (id) => `GET ${R}/actions/runs/${id}/jobs?filter=all&per_page=100`;
 const page = (list) => [{ total_count: list.length, workflow_runs: list }];
 
 /** The routes of one case: the run under review, its approvals and jobs, and `newer` runs ({ run, jobs }) listed beside it. */
-function routes({ run = theRun(), approvals = [approval(['index']), approval(['mirror'])], jobList = GOOD_JOBS, newer = [] } = {}) {
+function routes({ run = theRun(), approvals = [approval(['index']), approval(['mirror'])], jobList = GOOD_JOBS, newer = [], listed = true, deleted = false } = {}) {
   const older = theRun({ id: 4100, head_sha: TREV, created_at: '2026-12-01T10:00:00Z' });
-  const all = [run, older, ...newer.map((n) => n.run)];
+  const all = [...(listed ? [run] : []), older, ...newer.map((n) => n.run)];
   const r = {
-    [`GET ${R}/actions/runs/${run.id}`]: { stdout: run },
+    [`GET ${R}/actions/runs/${run.id}`]: deleted ? { stderr: 'gh: Not Found (HTTP 404)\n', exit: 1 } : { stdout: run },
     [`GET ${R}/environments/index`]: { stdout: envDoc('index') },
     [`GET ${R}/environments/mirror`]: { stdout: envDoc('mirror') },
     [`GET ${R}/actions/runs/${run.id}/approvals`]: { stdout: approvals },
@@ -159,11 +163,16 @@ function ledgerWith(text) {
 }
 
 /** One verifyRun; every refusal leaves the ledger as it was. */
-async function verify({ spec = {}, objects = live.B.objects, trusted = trustedT, ledger = ledgerWith(`${oldLine()}\n`), first = false, keys = KEYS, now } = {}) {
+async function verify({ spec = {}, objects = live.B.objects, trusted = trustedT, ledger = ledgerWith(`${oldLine()}\n`), first = false, keyFiles = [PUB], now, later = null, hook = null } = {}) {
   serve(objects);
   const before = fs.existsSync(ledger) ? fs.readFileSync(ledger, 'utf8') : null;
   const { env, log } = stubEnv(BIN, routes(spec), temps);
-  const r = await verifyRun({ runId: spec.run?.id ?? RUN_ID, env, repoDir: repo, trustedDir: trusted, ledger, first, prefix: P, keys, now, pace: pacer(1000, 10) });
+  // `later`: the spec the routes take once the live side is first read (a run created while the tool reads the live index).
+  if (later) onLive = () => fs.writeFileSync(env.STUB_ROUTES, JSON.stringify(routes({ ...spec, ...later })));
+  onRequest = hook;
+  const r = await verifyRun({ runId: spec.run?.id ?? RUN_ID, env, repoDir: repo, trustedDir: trusted, ledger, first, prefix: P, keyFiles, now, pace: pacer(1000, 10) });
+  onLive = null;
+  onRequest = null;
   const text = r.lines.join('\n');
   assert.doesNotMatch(text, NAMES_REVIEWER, "the reviewer's login and id are never printed");
   if (r.code !== 0) assert.equal(fs.existsSync(ledger) ? fs.readFileSync(ledger, 'utf8') : null, before, 'a refusal writes no ledger line');
@@ -175,13 +184,21 @@ const fails = (r, re) => {
   assert.match(r.lines.at(-1), re, r.text);
   assert.doesNotMatch(r.text, /^VERIFIED /m);
 };
-const corrupt = (fn) => {
+const errs = (r, re) => {
+  assert.equal(r.code, 1, r.text);
+  assert.match(r.lines.at(-1), /^ERROR: /, r.text);
+  assert.match(r.lines.at(-1), re, r.text);
+  assert.doesNotMatch(r.text, /^VERIFIED /m);
+};
+const corrupt = (fn, zip = A110) => {
   const o = structuredClone(live.B.objects);
-  const k = `v1/archives/${sha(A110)}.zip`;
-  assert.ok(o[k], 'the bucket holds the 1.1.0 archive');
-  o[k] = object(fn(A110), 'application/zip', IMMUTABLE);
+  const k = `v1/archives/${sha(zip)}.zip`;
+  assert.ok(o[k], 'the bucket holds the archive');
+  o[k] = object(fn(zip), 'application/zip', IMMUTABLE);
   return o;
 };
+const resignRun = (o = {}) => theRun({ path: '.github/workflows/resign.yml', name: 'resign', event: 'schedule', ...o });
+const newerRun = (jobList) => ({ run: resignRun({ id: 4300, created_at: '2026-12-08T06:00:00Z' }), jobs: jobList });
 
 describe('verify-run', () => {
   test('VR-pass: one ledger line, the VERIFIED line, the move commands with <B>, npm ci for a changed lock; nothing run', async () => {
@@ -198,18 +215,19 @@ describe('verify-run', () => {
     assert.ok(r.lines.includes(`git -C ${trustedT} status --porcelain`), r.text);
     assert.equal(git(trustedT, 'rev-parse', 'HEAD'), TREV, 'the tool moves nothing');
     const fetched = server.requests.slice(at).map((q) => q.url).filter((u) => u.includes('/archives/') && u.endsWith('.zip'));
-    assert.deepEqual(fetched.sort(), [`/v1/archives/${sha(A110)}.zip`, `/v1/archives/${sha(DUSK)}.zip`].sort(), 'the archives added in <T>...<B>, each once');
+    assert.deepEqual(fetched.sort(), [A100, A110, DUSK].map((a) => `/v1/archives/${sha(a)}.zip`).sort(), 'every archive of the live catalog, each once (verify-live)');
+    assert.ok(r.lines.some((l) => l.startsWith('verify-live: LIVE VERIFIED ')), r.text);
     assert.ok(!r.calls.some((c) => c.some((a) => /artifacts/.test(a))), 'no run artifact is read');
   });
 
-  test('VR-first: --first creates a missing ledger; at <T> = <B> no archive is fetched and no npm ci line', async () => {
+  test('VR-first: --first creates a missing ledger; at <T> = <B> every archive is still fetched and no npm ci line', async () => {
     const ledger = path.join(tempDir('vr-first'), 'state', 'eve-cyno', 'plugins-verified.tsv');
     const at = server.requests.length;
     const r = await verify({ ledger, first: true, trusted: trustedB });
     assert.equal(r.code, 0, r.text);
     assert.equal(fs.readFileSync(ledger, 'utf8').split('\n').filter(Boolean).length, 1);
     assert.ok(!r.text.includes('npm ci'), r.text);
-    assert.ok(!server.requests.slice(at).some((q) => q.url.endsWith('.zip')), r.text);
+    assert.equal(server.requests.slice(at).filter((q) => q.url.endsWith('.zip')).length, 3, r.text);
   });
 
   test('VR-ledger: a missing ledger without --first, and --first with a ledger, are refused', async () => {
@@ -228,21 +246,56 @@ describe('verify-run', () => {
   test('VR-upload-skipped: upload of attempt 1 skipped', async () => fails(await verify({ spec: { jobList: GOOD_JOBS.map(([n, c]) => [n, n === 'upload' ? 'skipped' : c]) } }), /upload concluded skipped/));
   test('VR-newer-upload: a run created later has an upload that was not skipped', async () => {
     const newer = { run: theRun({ id: 4300, path: '.github/workflows/resign.yml', name: 'resign', event: 'schedule', created_at: '2026-12-08T06:00:00Z' }), jobs: [['check', 'success'], ['sign', 'success'], ['upload', 'failure']] };
-    fails(await verify({ spec: { newer: [newer] } }), /run 4300/);
+    const r = await verify({ spec: { newer: [newer] } });
+    fails(r, /run 4300/);
+    assert.match(r.lines.at(-1), /target test/, 'the FAIL names a test-target run as a possible cause');
+    assert.match(r.lines.at(-1), /next production run/, 'and what to do then');
+  });
+  test('VR-newer-in-progress: a later run whose upload has not concluded (null) is a refusal', async () => {
+    const r = await verify({ spec: { newer: [newerRun([['check', 'success'], ['sign', 'success'], ['upload', null]])] } });
+    fails(r, /run 4300.*not concluded/);
+  });
+  test('VR-newer-after-read: a later run with an upload that shows up only after the live head was read', async () => {
+    const r = await verify({ later: { newer: [newerRun([['check', 'success'], ['sign', 'success'], ['upload', 'success']])] } });
+    fails(r, /run 4300/);
+  });
+  test('VR-not-listed: the run is not among the listed runs (the later-runs check cannot be shown whole)', async () => errs(await verify({ spec: { listed: false } }), /not among the listed runs/));
+  test('VR-created-at: a run whose created_at is not an ISO time', async () => errs(await verify({ spec: { run: theRun({ created_at: 'yesterday' }) } }), /created_at/));
+  test('VR-deleted: a run that answers 404', async () => errs(await verify({ spec: { deleted: true } }), /404/));
+  test('VR-verify-job: job verify of attempt 1 did not succeed', async () => fails(await verify({ spec: { jobList: GOOD_JOBS.map(([n, c]) => [n, n === 'verify' ? 'failure' : c]) } }), /job verify concluded failure/));
+  test('VR-resign-pass: a passing run of resign.yml', async () => {
+    const r = await verify({ spec: { run: resignRun(), jobList: [['check', 'success'], ['head', 'success'], ['sign', 'success'], ['upload', 'success'], ['verify', 'success']] } });
+    assert.equal(r.code, 0, r.text);
+    assert.ok(r.lines.some((l) => l.startsWith(`VERIFIED run ${RUN_ID} commit ${BREV} `)), r.text);
+  });
+  test('VR-both-envs: one approval naming index and mirror', async () => {
+    const r = await verify({ spec: { approvals: [approval(['index', 'mirror'])] } });
+    assert.equal(r.code, 0, r.text);
+  });
+  test('VR-old-archive: an archive already in <T> served with another byte (every live archive is checked, not only the added ones)', async () => fails(await verify({ objects: corrupt((b) => Buffer.concat([b.subarray(0, b.length - 1), Buffer.from([b.at(-1) ^ 1])]), A100) }), /verify-live/));
+  test('VR-head-changed: verify-live reads another (valid) head than readLive did', async () => {
+    let n = 0;
+    const r = await verify({ hook: () => { if (++n === 4) serve(live.B2.objects); } });
+    fails(r, /another head/);
+  });
+  test('VR-live-cache: verify-live refuses a head not served no-cache, though readLive accepts it', async () => {
+    const o = structuredClone(live.B.objects);
+    o['v1/index.json'] = { ...o['v1/index.json'], cacheControl: 'public, max-age=600' };
+    fails(await verify({ objects: o }), /verify-live/);
   });
   test('VR-newer-skipped: a later run whose upload was skipped is no refusal', async () => {
     const newer = { run: theRun({ id: 4300, path: '.github/workflows/resign.yml', name: 'resign', event: 'schedule', created_at: '2026-12-08T06:00:00Z' }), jobs: [['check', 'success'], ['sign', 'skipped'], ['upload', 'skipped']] };
     const r = await verify({ spec: { newer: [newer] } });
     assert.equal(r.code, 0, r.text);
   });
-  test('VR-bad-signature: the live head does not verify with the keys', async () => fails(await verify({ keys: indexKeys([(() => { const f = path.join(tempDir('vr-key'), 'o.pub'); fs.writeFileSync(f, throwawaySigner().pubText); return f; })()]).keys }), /does not verify/));
+  test('VR-bad-signature: the live head does not verify with the keys', async () => fails(await verify({ keyFiles: [(() => { const f = path.join(tempDir('vr-key'), 'o.pub'); fs.writeFileSync(f, throwawaySigner().pubText); return f; })()] }), /does not verify/));
   test('VR-before-start: generated before the run started', async () => fails(await verify({ spec: { run: theRun({ run_started_at: '2099-01-01T00:00:00Z' }) } }), /before the run started/));
   test('VR-ahead: generated too far ahead of now', async () => fails(await verify({ now: () => Date.parse(live.B.generated) - 600_000 }), /ahead/));
   test('VR-catalog-missing: the live catalog lacks a version of <B>', async () => fails(await verify({ objects: live.MISS.objects }), /versions differ/));
   test('VR-catalog-extra: the live catalog has a version <B> lacks', async () => fails(await verify({ objects: live.EXTRA.objects }), /versions differ/));
   test('VR-revocation-missing: a revocation of revoked.json is not live', async () => fails(await verify({ objects: live.NOREV.objects }), /revocation on main only/));
-  test('VR-archive-size: an added archive served shorter', async () => fails(await verify({ objects: corrupt((b) => b.subarray(0, b.length - 1)) }), /size or SHA-256/));
-  test('VR-archive-sha: an added archive served with another byte', async () => fails(await verify({ objects: corrupt((b) => Buffer.concat([b.subarray(0, b.length - 1), Buffer.from([b.at(-1) ^ 1])])) }), /size or SHA-256/));
+  test('VR-archive-size: an added archive served shorter', async () => fails(await verify({ objects: corrupt((b) => b.subarray(0, b.length - 1)) }), /verify-live/));
+  test('VR-archive-sha: an added archive served with another byte', async () => fails(await verify({ objects: corrupt((b) => Buffer.concat([b.subarray(0, b.length - 1), Buffer.from([b.at(-1) ^ 1])])) }), /verify-live/));
   test('VR-not-ancestor: the trusted HEAD is not an ancestor of <B>', async () => fails(await verify({ trusted: trustedS }), /not an ancestor/));
   test('VR-replay: the ledger already holds a head as new as the live one', async () => fails(await verify({ ledger: ledgerWith(`${oldLine()}\n${ledgerLine(live.B.generated)}\n`) }), /replay/));
 

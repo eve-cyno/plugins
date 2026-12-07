@@ -113,7 +113,8 @@ const short = (v) => oneLine(v ?? 'none').slice(0, SHOWN);
 
 /**
  * A run's review state: { why } when it has no approval of environment index by the user `id` (the environment's reviewer), else
- * { why: '', sign, upload }, each '' when attempt 1 of the run has exactly one job of that name and it concluded success, or why not.
+ * { why: '', sign, upload, verify }, each '' when attempt 1 of the run has exactly one job of that name and it concluded success, or
+ * why not (verify is read by tools/verify-run.mjs only).
  * Every job refuses any attempt but the first at its first step, so only attempt 1 can sign or upload: the jobs are read for every
  * attempt (filter=all; each job names its run_attempt) and attempt 1 is judged, so a re-run's skipped sign and upload never hide what
  * attempt 1 did. A first attempt without the approval is skipped before its jobs are read. A re-run without it is skipped only after
@@ -163,7 +164,7 @@ export async function reviewRun(run, id, opts) {
   if (!first.some((j) => j.name === 'sign')) {
     throw { error: `${label(run)}: approved, 0 jobs named sign in attempt 1: ${BY_HAND}` };
   }
-  return { why: '', sign: job('sign'), upload: job('upload') };
+  return { why: '', sign: job('sign'), upload: job('upload'), verify: job('verify') };
 }
 
 const MAX_BUFFER = 256 * 1024 * 1024;

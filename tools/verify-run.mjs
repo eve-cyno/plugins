@@ -5,16 +5,19 @@
 // <B> is the run's commit, <T> the trusted worktree's HEAD (trustedHead: the checkout this file belongs to, clean). All must hold:
 // 1. the run is a run of publish.yml or resign.yml that eve-cyno/plugins started by an event of that workflow, on main, attempt 1;
 //    reviewRun (tools/approved-base.mjs): the reviewer of environment index approved it, and jobs sign and upload of attempt 1
-//    succeeded (sign runs only for target production); the reviewer of environment mirror approved it too (ruling R1, option F);
-// 2. no run of either workflow created after it has a job upload that was not skipped (fail closed: one that failed or is still
-//    running may have changed the live index, so the live index is not shown to be this run's);
+//    succeeded (sign runs only for target production), and so did job verify of attempt 1; the reviewer of environment mirror
+//    approved it too (ruling R1, option F; one approval entry may name both environments);
+// 2. the run's created_at is an ISO time, the run is among the listed runs of both workflows, and no run listed as created after it
+//    has a job upload that was not skipped (fail closed: one that failed, is still running or had target test may have changed the
+//    live index or cannot be told apart, so the live index is not shown to be this run's); checked again after the live index is read;
 // 3. <T> is an ancestor of <B> (git merge-base --is-ancestor in --repo-dir);
 // 4. the live index under /v1/ verifies with the pinned index keys (readLive), and its generated is at or after the run's
 //    run_started_at and at most HEAD_MAX_AHEAD_MS ahead of now;
-// 5. the live catalog is the one <B>'s tree builds (treeDiff on <B> written by writeCommitTree): no version missing or extra, and the
-//    revocations are revoked.json's;
-// 6. every archive of a version the catalog holds and <T>'s tree does not (the versions added in <T>...<B>) is fetched, paced, and
-//    has the size and SHA-256 the catalog names;
+// 5. the live catalog is the one <B>'s tree builds (treeDiff on <B> written by writeCommitTree; data of <B> only, no code of <B> is
+//    loaded): no version missing or extra, and the revocations are revoked.json's;
+// 6. tools/publish/verify-live.mjs --target production, the file beside this one (so the trusted worktree's code, never <B>'s), run
+//    as a child process without the gh token, exits 0 and its verdict names the same generated: the head, its Cache-Control and
+//    Date, the catalog and every archive of the live catalog (size, SHA-256 and contents), whatever the trusted worktree last saw;
 // 7. the ledger (ruling R11, ~/.local/state/eve-cyno/plugins-verified.tsv; always named with --ledger) is a regular file whose newest
 //    line has a generated older than the live one (no replay of an older verified head); a missing ledger only with --first, which
 //    creates it, and --first with a ledger is refused.
@@ -33,8 +36,8 @@ import { parseArgs } from 'node:util';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { REPO, getAll, getJson, oneLine, printableLine } from './lib/github.mjs';
 import { readReviewer } from './lib/reviewer.mjs';
-import { HEAD_MAX_AHEAD_MS, PREFIXES, fetchArchive, indexKeys, pacer, readJson, readLive, sha256, treeDiff } from './lib/indexbuild.mjs';
-import { readEntries, toIndexSource } from './lib/entries.mjs';
+import { spawn } from 'node:child_process';
+import { HEAD_MAX_AHEAD_MS, PREFIXES, indexKeys, pacer, readLive, sha256, treeDiff } from './lib/indexbuild.mjs';
 import { writeCommitTree } from './lib/basetree.mjs';
 import { git, isCommit, label, listRuns, notOnMain, notOwnRun, reviewRun, trustedHead, wfOf } from './approved-base.mjs';
 
@@ -70,27 +73,66 @@ function readLedger(ledger, first) {
 /** A path as one shell word: unquoted when it holds only safe characters. */
 const shellWord = (p) => (/^[A-Za-z0-9_./+-]+$/.test(p) ? p : `'${p.replace(/'/g, "'\\''")}'`);
 
-/** `${id} ${version} ${sha256}` of every version that `tree`'s entries and revoked.json put into a catalog: { keys } or { why }. */
-function treeVersions(tree) {
-  const read = readEntries(path.join(tree, 'entries'));
-  if (read.problems.length > 0) return { why: "the trusted HEAD's entries cannot be read" };
-  const rev = readJson(tree, 'revoked.json');
-  if (!Array.isArray(rev.value)) return { why: "the trusted HEAD's revoked.json is not a JSON list" };
-  const entries = read.entries.map((x) => x.entry);
-  try {
-    const src = toIndexSource(entries, rev.value, (id, v) => entries.find((e) => e.id === id).versions.find((x) => x.version === v).sha256);
-    return { keys: new Set(src.plugins.flatMap((l) => l.versions.map((v) => `${l.id} ${v.version} ${v.archive}`))) };
-  } catch (e) {
-    return { why: `the trusted HEAD's entries cannot be mapped to a catalog (${oneLine(e?.message ?? 'error')})` };
+const VERIFY_LIVE = fileURLToPath(new URL('./publish/verify-live.mjs', import.meta.url));
+const VERIFY_LIVE_TIMEOUT_MS = 30 * 60_000;
+const OUT_MAX = 4 * 1024 * 1024;
+
+/**
+ * verify-live.mjs, the trusted worktree's own (VERIFY_LIVE), on `prefix`: { code, last } (`last`: the last FAIL line, else the last
+ * line of its output) or { why }. Its environment holds PATH, HOME and TMPDIR only: it needs no token. Asynchronous, so a live side
+ * served by this process (the tests) keeps answering.
+ */
+function verifyLive({ prefix, keyFiles, env }) {
+  const args = [VERIFY_LIVE, '--target', 'production', '--in', os.tmpdir()];
+  if (prefix !== PREFIXES.production) args.push('--prefix', prefix);
+  for (const k of keyFiles) args.push('--key', k);
+  const childEnv = {};
+  for (const n of ['PATH', 'HOME', 'TMPDIR']) if (typeof env?.[n] === 'string') childEnv[n] = env[n];
+  return new Promise((resolve) => {
+    let out = '', err = '', size = 0;
+    let c;
+    try { c = spawn(process.execPath, args, { env: childEnv, stdio: ['ignore', 'pipe', 'pipe'], timeout: VERIFY_LIVE_TIMEOUT_MS, windowsHide: true }); }
+    catch (e) { resolve({ why: `verify-live could not run (${e.code ?? 'error'})` }); return; }
+    const take = (d, toOut) => { size += d.length; if (size <= OUT_MAX) { if (toOut) out += d; else err += d; } };
+    c.stdout.on('data', (d) => take(d, true));
+    c.stderr.on('data', (d) => take(d, false));
+    c.on('error', (e) => resolve({ why: `verify-live could not run (${e.code ?? 'error'})` }));
+    c.on('close', (code, signal) => {
+      if (code === null) { resolve({ why: `verify-live ended by ${signal}` }); return; }
+      const lines = out.split('\n').filter((l) => l !== '');
+      const failLine = lines.filter((l) => l.startsWith('FAIL ')).at(-1);
+      resolve({ code, last: failLine ?? lines.at(-1) ?? err.split('\n').find(Boolean) ?? 'no output' });
+    });
+  });
+}
+
+/**
+ * The later-runs check for run `u`: { count } or { why } (a FAIL) or { error }. The run must be listed itself, so a list that does
+ * not reach it cannot hide a later run.
+ */
+async function laterUploads(u, opts) {
+  const runs = await listRuns(opts);
+  for (const x of runs) if (!ISO_RE.test(x.created_at)) return { error: `listed run ${x.id} has a created_at that is not an ISO time` };
+  if (!runs.some((x) => x.id === u.id)) return { error: `${label(u)} is not among the listed runs of publish.yml and resign.yml, so no later run can be ruled out` };
+  const at = Date.parse(u.created_at);
+  const newer = runs.filter((x) => x.id !== u.id && (Date.parse(x.created_at) > at || (Date.parse(x.created_at) === at && x.id > u.id)));
+  for (const x of newer) {
+    const js = await getAll(`${R}/actions/runs/${x.id}/jobs?filter=all&per_page=100`, 'jobs', opts);
+    if (js.error) return { error: js.error };
+    const up = js.items.find((j) => !isObj(j) || (j.name === 'upload' && j.conclusion !== 'skipped'));
+    if (up) {
+      return { why: `${wfOf(x) ? label(x) : `run ${x.id}`} is later and has an upload not skipped (${oneLine(isObj(up) ? up.conclusion ?? 'not concluded' : 'unreadable')}): the live index may be its; a run with target test counts too, then verify the next production run instead` };
+    }
   }
+  return { count: newer.length };
 }
 
 /**
  * The checks of the header for run `runId`: { code, lines }. `env`: the environment gh and git run with; `repoDir`: a checkout holding
  * <T> and <B>; `trustedDir`: the trusted worktree (the CLI passes the checkout it runs from); `ledger`: the ledger file; `first`: the
- * ledger may be missing. For tests only: `prefix` (a local server), `keys` (throwaway keys), `now` and `pace`.
+ * ledger may be missing. For tests only: `prefix` (a local server), `keyFiles` (throwaway public keys), `now` and `pace`.
  */
-export async function verifyRun({ runId, env, repoDir, trustedDir, ledger, first = false, prefix = PREFIXES.production, keys = null, now = Date.now, pace = pacer() }) {
+export async function verifyRun({ runId, env, repoDir, trustedDir, ledger, first = false, prefix = PREFIXES.production, keyFiles = [], now = Date.now, pace = pacer() }) {
   const lines = [];
   const done = (code, line) => { if (line) lines.push(oneLine(line)); return { code, lines }; };
   const fail = (why) => done(1, `FAIL: ${why}`);
@@ -102,12 +144,8 @@ export async function verifyRun({ runId, env, repoDir, trustedDir, ledger, first
   const T = t.head;
   const led = readLedger(ledger, first);
   if (led.why) return error(`ledger ${oneLine(ledger)} ${led.why}`);
-  let k = keys;
-  if (k === null) {
-    const ik = indexKeys();
-    if (ik.why) return error(ik.why);
-    k = ik.keys;
-  }
+  const ik = indexKeys(keyFiles);
+  if (ik.why) return error(ik.why);
   const work = fs.mkdtempSync(path.join(os.tmpdir(), 'evecyno-verify-run-'));
   try {
     // 1. The run.
@@ -118,13 +156,14 @@ export async function verifyRun({ runId, env, repoDir, trustedDir, ledger, first
     const off = notOnMain(u) || notOwnRun(u);
     if (off) return fail(`run ${runId} is not a run of publish.yml or resign.yml that ${REPO} started on main: ${off}`);
     if (u.run_attempt !== 1) return fail(`${label(u)} is attempt ${oneLine(u.run_attempt)}, not attempt 1`);
+    if (typeof u.created_at !== 'string' || !ISO_RE.test(u.created_at)) return error(`run ${runId} names a created_at that is not an ISO time`);
     const B = u.head_sha;
     lines.push(`B ${B} from ${label(u)}`);
     const index = await readReviewer('index', opts);
     if (index.error) return error(index.error);
     const s = await reviewRun(u, index.id, opts);
     if (s.why) return fail(`${label(u)}: ${s.why}`);
-    if (s.sign || s.upload) return fail(`${label(u)}: ${s.sign || s.upload}`);
+    if (s.sign || s.upload || s.verify) return fail(`${label(u)}: ${s.sign || s.upload || s.verify}`);
     const mirror = await readReviewer('mirror', opts);
     if (mirror.error) return error(mirror.error);
     const ap = await getJson(`${R}/actions/runs/${runId}/approvals`, opts);
@@ -133,17 +172,18 @@ export async function verifyRun({ runId, env, repoDir, trustedDir, ledger, first
     const mirrored = ap.value.some((a) => isObj(a) && a.state === 'approved' && isObj(a.user) && a.user.id === mirror.id
       && Array.isArray(a.environments) && a.environments.some((e) => isObj(e) && e.name === 'mirror'));
     if (!mirrored) return fail(`${label(u)}: no approval of mirror by the environment's reviewer`);
-    lines.push('run: attempt 1, index and mirror approved by their reviewers (logins and ids not printed), sign and upload succeeded');
+    lines.push('run: attempt 1, index and mirror approved by their reviewers (logins and ids not printed), sign, upload and verify succeeded');
 
-    // 2. No later upload.
-    const newer = (await listRuns(opts)).filter((x) => x.id !== runId && (x.created_at > u.created_at || (x.created_at === u.created_at && x.id > runId)));
-    for (const x of newer) {
-      const js = await getAll(`${R}/actions/runs/${x.id}/jobs?filter=all&per_page=100`, 'jobs', opts);
-      if (js.error) throw js;
-      const up = js.items.find((j) => !isObj(j) || (j.name === 'upload' && j.conclusion !== 'skipped'));
-      if (up) return fail(`${wfOf(x) ? label(x) : `run ${x.id}`} was created later and has a job upload that was not skipped (${oneLine(isObj(up) ? up.conclusion ?? 'not concluded' : 'unreadable')}): the live index may be that run's`);
-    }
-    lines.push(`later runs: ${newer.length}, none with an upload`);
+    // 2. No later upload (checked again once the live index is read).
+    const later = async (when) => {
+      const n = await laterUploads(u, opts);
+      if (n.error) return error(n.error);
+      if (n.why) return fail(n.why);
+      lines.push(`later runs ${when}: ${n.count}, none with an upload`);
+      return null;
+    };
+    const before = await later('before the live read');
+    if (before) return before;
 
     // 3. Ancestry.
     if (!isCommit(repoDir, B, env)) return error(`${B} is not a commit in ${oneLine(repoDir)}`);
@@ -153,7 +193,7 @@ export async function verifyRun({ runId, env, repoDir, trustedDir, ledger, first
     if (anc.why) return error(`git merge-base in ${oneLine(repoDir)}: ${anc.why}`);
 
     // 4. The live head.
-    const l = await readLive({ prefix, keys: k, pace });
+    const l = await readLive({ prefix, keys: ik.keys, pace });
     if (l.status === 'unreadable') return error(`the live index cannot be read now (${l.why}); run again later`);
     if (l.status !== 'ok') return fail(`the live index does not verify: ${l.status === 'missing' ? 'index.json answers 404' : l.why}`);
     const generated = l.head.generated;
@@ -165,24 +205,22 @@ export async function verifyRun({ runId, env, repoDir, trustedDir, ledger, first
     const headSha = sha256(l.headBytes);
 
     // 5. The catalog is <B>'s.
-    const bTree = path.join(work, 'B'), tTree = path.join(work, 'T');
+    const bTree = path.join(work, 'B');
     const wb = writeCommitTree({ repo: repoDir, rev: B, out: bTree });
     if (!wb.ok) return error(`the tree of ${B}: ${wb.why}`);
     const diff = treeDiff(bTree, l.catalog);
     if (diff.length > 0) return fail(`the live catalog is not ${B}'s: ${diff.slice(0, 3).join('; ')}${diff.length > 3 ? ` and ${diff.length - 3} more` : ''}`);
 
-    // 6. The archives added in <T>...<B>.
-    const wt = writeCommitTree({ repo: repoDir, rev: T, out: tTree });
-    if (!wt.ok) return error(`the tree of ${T}: ${wt.why}`);
-    const had = treeVersions(tTree);
-    if (had.why) return error(had.why);
-    const added = l.catalog.plugins.flatMap((p) => p.versions.filter((v) => !had.keys.has(`${p.id} ${v.version} ${v.archive.sha256}`)));
-    for (const [i, v] of added.entries()) {
-      if (!v.archive.url.startsWith(prefix)) return fail(`an archive URL is not under ${prefix}`);
-      const bad = await fetchArchive(prefix, v.archive.url.slice(prefix.length), v.archive.size, v.archive.sha256, path.join(work, `a${i}.zip`), pace);
-      if (bad) return fail(`added archive ${bad}`);
-    }
-    lines.push(`archives added in ${T}...${B}: ${added.length}, each its size and SHA-256`);
+    // 6. verify-live: the head, the catalog and every archive, read again by the trusted worktree's own tool.
+    const v = await verifyLive({ prefix, keyFiles, env });
+    if (v.why) return error(v.why);
+    if (v.code === 2) return error(`verify-live refused its arguments: ${v.last}`);
+    if (v.code !== 0) return fail(`verify-live exited ${v.code}: ${v.last}`);
+    if (v.last !== `LIVE VERIFIED ${prefix} generated ${generated}`) return fail(`verify-live read another head than the one checked here: ${v.last}`);
+    lines.push(`verify-live: ${v.last}`);
+
+    const after = await later('after the live read');
+    if (after) return after;
 
     // 7. No replay.
     if (led.exists && !(Date.parse(led.generated) < gen)) {
