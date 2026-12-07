@@ -16,11 +16,15 @@
 //   2. FETCH_HEAD is <H>, main is origin/main (<B>);
 //   3. the scope (merge-scope --merge-base --vendor): ENTRIES-ONLY, or VENDOR-ONLY on <B> itself, with no desktop downgrade and a
 //      passing vendor-host --check of <H>'s tree;
-//   4. every changed entry is first-party at <H> and at the merge base (when it is there), and the same at <B> as at the merge base;
-//      revoked.json is unchanged;
+//   4. no entry is removed; every changed entry is first-party at <H> and at the merge base (when it is there), and the same at <B>
+//      as at the merge base; revoked.json is unchanged;
 //   5. the `checks` job of the pull request's newest check run succeeded on <B> (tools/lib/prrun.mjs);
 //   6. the review classes, recomputed with this worktree's check.mjs review on the trees of <B> and <H>: only new, first-party,
-//      maintenance (vendor-only) and wasm (with --wasm-comments and a matching comment for each flagged version);
+//      maintenance (vendor-only) and wasm (with --wasm-comments and a matching comment for each flagged version). The review runs
+//      without --author: with it, every change to a first-party entry (which lists no maintainers, C3) is class identity (C14). Its
+//      maintainer check is held here instead: the author is the project account (1), every changed entry is first-party on both
+//      sides (4), and a removal, which only that check flags, is a reason of its own (4). A change to the name, author, type,
+//      provenance repository or maintainers is still class identity (diff.mjs identityChanged);
 //   7. the reviewer's login and id are written nowhere in <H> (check-envs.mjs identityHits).
 // Verdicts (the last line): AUTO-MERGE ALLOWED <H> onto <B> (ENTRIES-ONLY|VENDOR-ONLY), exit 0; OWNER MERGE <reason>; <reason>...,
 // exit 3; ERROR: <one line>, exit 1; usage on stderr, exit 2. Every line is printable ASCII, and the reviewer's login and id are
@@ -251,7 +255,8 @@ export async function autoMerge(argv, { env = process.env, out = (l) => console.
     }
 
     // 4. First party: every changed entry, at <H> and at the merge base; and main has not changed it since the merge base, so the
-    //    merge takes <H>'s entry as checked here.
+    //    merge takes <H>'s entry as checked here. A removal is never merged without the owner: check.mjs review flags it only under
+    //    --author (C14), which step 6 does not pass.
     for (const f of changed) {
       if (f === 'revoked.json') { reason('revocation'); continue; }
       const m = /^entries\/(.+)\.json$/.exec(f);
@@ -264,7 +269,8 @@ export async function autoMerge(argv, { env = process.env, out = (l) => console.
       };
       const atH = fp(H);
       const atMB = fp(MB);
-      if (atH !== true || atMB === false) reason(`third-party entry ${shown(m[1])}`);
+      if (atH === null && atMB !== null) reason(`entry removed ${shown(m[1])}`);
+      else if (atH !== true || atMB === false) reason(`third-party entry ${shown(m[1])}`);
       if (MB !== B && blobIdAt(repoDir, B, f, env) !== blobIdAt(repoDir, MB, f, env)) reason(`entry changed on the base since the branch point ${shown(m[1])}`);
     }
 
@@ -283,7 +289,7 @@ export async function autoMerge(argv, { env = process.env, out = (l) => console.
     const wh = wb.ok ? writeCommitTree({ repo: repoDir, rev: H, out: TH }) : wb;
     if (!wh.ok) reason(`review not run (${oneLine(wh.why)})`);
     else {
-      const args = ['--base', TB, '--head', TH, '--author', who.login];
+      const args = ['--base', TB, '--head', TH]; // no --author: see the header, check 6
       if (o['archive-cache'] !== undefined) args.push('--archive-cache', o['archive-cache']);
       if (o['mirror-url'] !== undefined) args.push('--mirror-url', o['mirror-url']);
       const c = await runReview(args, env);

@@ -57,11 +57,13 @@ const fpZip = (over = {}) => pluginZip(manifest({ id: FP, author: 'EVE-Cyno', ..
 const A100 = fpZip();
 const A110 = fpZip({ version: '1.1.0', permissions: { characters: 'selected', network: ['https://api.example.com', 'https://other.example.com'] } });
 const AWASM = fpZip({ engines: { 'eve-cyno-api': W }, permissions: SEALED, wasm: true });
+const ABUMP = fpZip({ version: '1.1.0' });
 const V100 = version('1.0.0', A100);
 const V110 = version('1.1.0', A110, { permissions: { characters: 'selected', network: ['https://api.example.com', 'https://other.example.com'] } });
 const VWASM = version('1.0.0', AWASM, { engines: W, permissions: SEALED });
+const VBUMP = version('1.1.0', ABUMP);
 const CACHE = tempDir('cache');
-for (const a of [A100, A110, AWASM]) cacheArchive(CACHE, a);
+for (const a of [A100, A110, AWASM, ABUMP]) cacheArchive(CACHE, a);
 
 /** The third-party entry every base holds (no archive is read for it while it is unchanged). */
 const THIRD = pluginEntry([version('1.0.0', Buffer.from('third-party archive'))]);
@@ -181,6 +183,8 @@ const passVendor = (calls) => (o) => {
 };
 
 const NEW_FP = { entries: [THIRD, fpEntry([V100])], files: vendorFiles(D0) };
+/** main holds the first-party entry at 1.0.0 (the base of every update case). */
+const FP_BASE = { entries: [THIRD, fpEntry([V100])], files: vendorFiles(D0) };
 
 describe('auto-merge.mjs: allowed', () => {
   test('AM-allowed-entries: a new first-party entry, checks green on <B>, classes new and first-party', async () => {
@@ -206,6 +210,12 @@ describe('auto-merge.mjs: allowed', () => {
     const r = repo({ head: { entries: [THIRD, fpEntry([VWASM])], files: vendorFiles(D0) } });
     const body = `R2 rebuilt 1 .wasm from the source; R3 found no load outside the archive.\n\nWASM-CHECK PASS ${FP}@1.0.0 sha256 ${sha(AWASM)}\n`;
     const v = await verdict(r, { args: ['--wasm-comments'], comments: [comment('unrelated'), comment(body)] });
+    assert.equal(v.code, 0, `${v.out}\n${v.err}`);
+    assert.equal(v.last, `AUTO-MERGE ALLOWED ${r.H} onto ${r.B} (ENTRIES-ONLY)`);
+  });
+  test('AM-allowed-bump: a first-party version bump that only adds a version (the real review: class first-party, no identity)', async () => {
+    const r = repo({ base: FP_BASE, head: { entries: [THIRD, fpEntry([VBUMP, V100])], files: vendorFiles(D0) } });
+    const v = await verdict(r);
     assert.equal(v.code, 0, `${v.out}\n${v.err}`);
     assert.equal(v.last, `AUTO-MERGE ALLOWED ${r.H} onto ${r.B} (ENTRIES-ONLY)`);
   });
@@ -307,6 +317,42 @@ describe('auto-merge.mjs: refusals (OWNER MERGE, exit 3)', () => {
   test('AM-first-party-flip: firstParty set on an entry that is third-party at the merge base', async () => {
     const r = repo({ head: { entries: [{ ...THIRD, firstParty: true }], files: vendorFiles(D0) } });
     refused(await verdict(r), /^third-party entry dev\.example\.intel$/);
+  });
+  test('AM-first-party-dropped: firstParty dropped (false or absent) on an entry that is first-party at the merge base', async () => {
+    for (const over of [{ firstParty: false }, { firstParty: undefined }]) {
+      const head = fpEntry([VBUMP, V100], over);
+      if (over.firstParty === undefined) delete head.firstParty;
+      const r = repo({ base: FP_BASE, head: { entries: [THIRD, head], files: vendorFiles(D0) } });
+      refused(await verdict(r), /^third-party entry dev\.evecyno\.board$/);
+    }
+  });
+  test('AM-removed: an entry removal (no review class flags it without --author)', async () => {
+    const r = repo({ base: FP_BASE, head: { entries: [THIRD], files: vendorFiles(D0) } });
+    const v = await verdict(r);
+    refused(v, /^entry removed dev\.evecyno\.board$/);
+    assert.ok(!v.reasons.some((x) => /^third-party entry/.test(x)), v.last);
+  });
+  test('AM-identity-change: a changed name, author, type, provenance repository or maintainers (the real review: class identity)', async () => {
+    const prov = { provenance: { repo: 'eve-cyno/board', workflow: '.github/workflows/release.yml' } };
+    const cases = [
+      ['name', {}, { name: 'Intel Board Two' }],
+      ['author', {}, { author: 'EVE-Cyno Team' }],
+      ['type', {}, { type: 'theme' }],
+      ['provenance repo', prov, { provenance: { ...prov.provenance, repo: 'eve-cyno/other' } }],
+      ['provenance dropped', prov, {}],
+      ['maintainers', {}, { maintainers: ['someone-else'] }],
+    ];
+    // a plugin that becomes a theme: its versions lose the plugin fields (engines, permissions), as a theme version has none
+    const asTheme = ({ engines: _e, permissions: _p, ...v }) => v;
+    for (const [what, b, h] of cases) {
+      const versions = h.type === 'theme' ? [VBUMP, V100].map(asTheme) : [VBUMP, V100];
+      const he = fpEntry(versions, h);
+      if (h.maintainers) he.maintainers = h.maintainers; // fpEntry drops the key (a first-party entry lists none, C3)
+      const r = repo({ base: { entries: [THIRD, fpEntry([V100], b)], files: vendorFiles(D0) }, head: { entries: [THIRD, he], files: vendorFiles(D0) } });
+      const v = await verdict(r);
+      assert.equal(v.code, 3, `${what}: ${v.out}\n${v.err}`);
+      assert.ok(v.reasons.includes('class identity'), `${what}: class identity in ${v.last}`);
+    }
   });
   test('AM-base-moved-entry: a changed entry that main also changed after the branch point', async () => {
     const base = { entries: [THIRD, fpEntry([V100])], files: vendorFiles(D0) };
