@@ -42,7 +42,8 @@
 //   --owner-agreed; needs --repo-dir), when <A> is not <T> it replaces the recovery and goes on from <T> only if all hold: no file
 //   exists at --ledger; the flag names <T> exactly; <A> is an ancestor of <T> and not <T>; job upload of <A>'s workflow
 //   (.github/workflows/<wf> at <A>, read in --repo-dir with tools/lib/yamlsub.mjs) needs job sign, the shape before the plugins flow;
-//   <B> descends from <T> (or is <T>). It prints ROLLOUT <A> <T> and a line that <T> is the merge the owner read in full, still checks
+//   <B> descends from <T> (or is <T>). It prints ROLLOUT <A> <T>, NO LEDGER <the --ledger path it checked> and a line that <T> is the merge the
+//   owner read in full, still checks
 //   compare <A>...<B> (<A> is an ancestor of <T>, <T> of <B>: no conflict) and reads the range and the compare view from <T>:
 //   <T>...<B>. A failed condition is NO APPROVAL (a workflow at <A> that cannot be read or told apart: ERROR); so is the flag when it
 //   does not apply (<A> is <T>, or no <A>). Once a ledger exists or a run of the new shape is <A>, it never applies again.
@@ -397,8 +398,8 @@ export async function approvedBase({ runId, env, repoDir = null, trustedDir = nu
       } else if (rollout !== null) {
         const r = rolloutBootstrap({ run, A, T, B, rollout, env, repoDir, ledger });
         if (r.stop) return done(1, r.stop);
-        lines.push(`ROLLOUT ${A} ${T}`,
-          `T ${T} is the merge the owner read in full ("read in full ${T}"); no run and no ledger line name it yet`);
+        lines.push(`ROLLOUT ${A} ${T}`, `NO LEDGER ${shown(ledger)}: checked, no file there`,
+          `T ${T} is the merge the owner read in full ("read in full ${T}")`);
         base = T;
       } else if (T !== null && A === T) {
         lines.push('A MATCHES TRUSTED HEAD');

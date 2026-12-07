@@ -796,7 +796,7 @@ describe('approved-base: the rollout bootstrap (--rollout <T>)', () => {
     noDiscord(text);
     assert.deepEqual(snap(), before, 'the bootstrap never writes the ledger');
     assert.doesNotMatch(text, /^verify-run /m, 'the bootstrap runs no verify-run');
-    return { ...r, text, calls: log() };
+    return { ...r, text, calls: log(), ledger };
   }
   const refused = (r, re) => {
     assert.equal(r.code, 1, r.text);
@@ -810,7 +810,9 @@ describe('approved-base: the rollout bootstrap (--rollout <T>)', () => {
     assert.ok(i >= 0, r.text);
     assert.match(r.lines[i], /: https:\/\/github\.com\/eve-cyno\/plugins\/actions\/runs\/200$/, '<A>\'s run page');
     assert.equal(r.lines[i + 1], `ROLLOUT ${x.a} ${x.t}`, r.text);
-    assert.ok(r.lines.includes(`T ${x.t} is the merge the owner read in full ("read in full ${x.t}"); no run and no ledger line name it yet`), r.text);
+    assert.equal(r.lines[i + 2], `NO LEDGER ${r.ledger}: checked, no file there`, 'the ROLLOUT output names the ledger path it checked');
+    assert.ok(r.lines.includes(`T ${x.t} is the merge the owner read in full ("read in full ${x.t}")`), r.text);
+    assert.doesNotMatch(r.text, /no run and no ledger line name it/, 'a claim the tool does not check is never printed');
     assert.ok(r.lines.includes(`compare ${x.a}...${x.b}: ahead`), 'compare <A>...<B> still applies');
     assert.ok(r.lines.includes(`Read every change other than the entries/<id>.json files and revoked.json (anything else in entries/ too): https://${'github.com'}/eve-cyno/plugins/compare/${x.t}...${x.b}`), r.text);
     assert.equal(r.lines.at(-1), 'RANGE OWNER README.md', 'the range <T>...<B> is read in the checkout');

@@ -483,8 +483,9 @@ run page).
      `revoked.json` unchanged, nothing more to read: only first-party entries changed, checked at their merge ("Publishing",
      step 1).
    - `RANGE VENDOR <D>`: those files and `vendor/eve-cyno-host/` only. The coordinator runs the vendor check of step 0.2 of "Owner
-     steps before the first production publish" for `<B>` from the unmoved worktree (at `<A>`, or `<T>` in the recovery) and hands over its output. A `PASS`
-     (`<D>` on desktop `main`, no difference from a fresh make) needs no vendor reading (ruling R5); a failed check: no approval.
+     steps before the first production publish" for `<B>` from the unmoved worktree (at `<A>`, or `<T>` in the recovery and the
+     rollout bootstrap) and hands over its output. A `PASS` (`<D>` on desktop `main`, no difference from a fresh make) needs no
+     vendor reading (ruling R5); a failed check: no approval.
    - `RANGE OWNER <names>`: read `https://github.com/eve-cyno/plugins/compare/<A>...<B>`: **every change other than the
      `entries/<id>.json` files and `revoked.json`** (anything else in `entries/` too, such as a `.gitattributes`; workflows, tools,
      vendor, `package.json`, `package-lock.json`, any `.npmrc`, schemas, docs), because `npm ci` in `build` and `upload` runs what
@@ -636,6 +637,12 @@ run if it has not passed yet: a later run with an `upload` that was not skipped,
 closed for it. The next production publish then goes on from the trusted worktree's commit with `A UNVERIFIED <A>` (the recovery
 of "Before every index and mirror approval", step 2: a newer upload), and only a later production run can be verified and move
 the trusted worktree.
+
+The rollout is exempt (step 6 of "Once: the rollout of the plugins flow" in "What the owner still does"): there the newest
+production run is `<A>`, run with the old workflows, and no verify-run can pass for it. Without `--first` verify-run stops with
+`ERROR: ledger ... does not exist`, since no ledger exists yet; with `--first` it fails, at the latest at its ancestry check, since
+the trusted HEAD `<M>` is not an ancestor of `<A>` (`<A>` is an ancestor of `<M>`). The coordinator dispatches the proof run
+without it, and the next production publish goes on with `ROLLOUT <A> <T>` (the rollout bootstrap), not with `A UNVERIFIED`.
 
 **The proof run after the one-approval change** (step 6 of the rollout in "What the owner still does", after steps 1 to 5 there:
 the pull request merged, the trusted worktree moved to its merge commit, the token step done and `check-envs.mjs` passed): the
@@ -1053,9 +1060,9 @@ It goes on from `<T>` only if all of these hold, and otherwise prints `NO APPROV
 exists (`--ledger`, default `~/.local/state/eve-cyno/plugins-verified.tsv`); `--rollout` names `<T>` exactly; `<A>` is an
 ancestor of `<T>` and not `<T>`; `<B>` is `<T>` or descends from it; and `<A>`'s run used the old workflow shape: in
 `.github/workflows/<its workflow>` at `<A>`, read in `<checkout>` with the repository's YAML reader, job `upload` needs job
-`sign` (a file that cannot be read or told apart: `ERROR`). It then prints `ROLLOUT <A> <T>`, a line that `<T>` is the merge the
-owner read in full, still checks `compare <A>...<B>` (`<A>` is an ancestor of `<T>` and `<T>` of `<B>`, so the two do not
-conflict) and reads the range from `<T>`: `<T>...<B>`. The approval message holds `<A>`'s run page, the compare view
+`sign` (a file that cannot be read or told apart: `ERROR`). It then prints `ROLLOUT <A> <T>`, `NO LEDGER <path>: checked, no
+file there` (the ledger path it found absent), a line that `<T>` is the merge the owner read in full, still checks
+`compare <A>...<B>` (`<A>` is an ancestor of `<T>` and `<T>` of `<B>`, so the two do not conflict) and reads the range from `<T>`: `<T>...<B>`. The approval message holds `<A>`'s run page, the compare view
 `<T>...<B>` and one line that `<T>` is `<M>`, the merge the owner read in full (step 2 of this list). A flag that does not apply
 (`<A>` is `<T>`, or no `<A>`) is refused too.
 
@@ -1064,6 +1071,20 @@ step 4) checks it (`<T>` = `<M>` is an ancestor of its commit), writes the ledge
 commit. From then on that run is `<A>` and
 the trusted HEAD, a ledger exists and `<A>` has the new shape, so `--rollout` is refused even if the ledger is lost. The
 `target: test` run of step 6 skips `sign`, so it is never `<A>` and needs no verify-run.
+
+**The rule after the first production run.** Call that run P1. Once it has ended, the coordinator runs
+`verify-run.mjs --first` on P1 before any other dispatch, of either workflow, `target: test` included: verify-run fails closed for
+a run when any later run of `publish.yml` or `resign.yml` has an `upload` job that was not skipped, a test run's included, so any
+later dispatch with an upload makes P1 unverifiable for good. A verify-run `ERROR` (something could not be read) is run again;
+nothing is dispatched meanwhile.
+
+**The limit.** If P1 never passes, stop. `--rollout` is refused: P1 is `<A>` now, so either `<A>` is `<T>`
+(the bootstrap does not apply) or `<A>` is not an ancestor of `<T>`, and P1's workflow has the new shape in any case. When P1's
+commit descends from `<M>` and is not `<M>`, the recovery of step 2 of "Before every index and mirror approval" stops even with
+`--owner-agreed`: its read-only verify-run needs the ledger, and no ledger exists, which is a local error that no flag goes past.
+When P1's commit is `<M>` itself, approved-base prints `A MATCHES TRUSTED HEAD` and does not stop the next run; this rule stops it
+all the same. No flag goes past this; the owner decides, and a way out needs a change to the tools, reviewed and merged as
+any tool change is. The ledger is written only by verify-run, never by hand, and nothing is approved against a `NO APPROVAL`.
 
 ## Change notes
 
