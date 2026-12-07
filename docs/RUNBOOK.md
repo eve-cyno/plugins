@@ -1066,19 +1066,26 @@ file there` (the ledger path it found absent), a line that `<T>` is the merge th
 `<T>...<B>` and one line that `<T>` is `<M>`, the merge the owner read in full (step 2 of this list). A flag that does not apply
 (`<A>` is `<T>`, or no `<A>`) is refused too.
 
-The bootstrap ends for good with the first production run of the new workflows: after it, verify-run with `--first` ("Publishing"
-step 4) checks it (`<T>` = `<M>` is an ancestor of its commit), writes the ledger's first line and the worktree moves to its
-commit. From then on that run is `<A>` and
-the trusted HEAD, a ledger exists and `<A>` has the new shape, so `--rollout` is refused even if the ledger is lost. The
-`target: test` run of step 6 skips `sign`, so it is never `<A>` and needs no verify-run.
+**P1.** P1 is the first production run after the rollout whose `index` approval, `sign` and `upload` all succeeded: the first run
+that becomes `<A>` (approved-base counts a run as `<A>` only with all three). A production run that does not get there (the
+`index` approval rejected, `sign` or `upload` failed) is not P1 and changes nothing: the old `<A>` stays, no ledger exists, and
+`--rollout` still applies to the next run. The `target: test` run of step 6 skips `sign`, so it is never `<A>` and needs no
+verify-run.
 
-**The rule after the first production run.** Call that run P1. Once it has ended, the coordinator runs
-`verify-run.mjs --first` on P1 before any other dispatch, of either workflow, `target: test` included: verify-run fails closed for
-a run when any later run of `publish.yml` or `resign.yml` has an `upload` job that was not skipped, a test run's included, so any
-later dispatch with an upload makes P1 unverifiable for good. A verify-run `ERROR` (something could not be read) is run again;
-nothing is dispatched meanwhile.
+The bootstrap ends for good with P1: after it, verify-run with `--first` ("Publishing" step 4) checks it (`<T>` = `<M>` is an
+ancestor of its commit), writes the ledger's first line and the worktree moves to its commit. From then on P1 is `<A>` and the
+trusted HEAD, a ledger exists and `<A>` has the new shape, so `--rollout` is refused even if the ledger is lost.
 
-**The limit.** If P1 never passes, stop. `--rollout` is refused: P1 is `<A>` now, so either `<A>` is `<T>`
+**The rule after P1.** Once P1 has ended, the coordinator runs `verify-run.mjs --first` on P1 before any other dispatch, of either
+workflow, `target: test` included: verify-run fails closed for a run when any later run of `publish.yml` or `resign.yml` has an
+`upload` job that was not skipped, a test run's included, so any later dispatch with an upload makes P1 unverifiable for good.
+The same holds for a run nobody dispatched: the `index` and `mirror` approvals of any `resign.yml` run, the weekly scheduled one
+included, are held until P1 passes, since its upload would be newer than P1's and make P1's verify-run fail. A scheduled run that
+starts after P1 normally finds P1's fresh head and skips `head` and `upload`; one whose `upload` job is not skipped already fails
+P1's verify-run while it waits for its approval, so P1 is verified as soon as it ends. A verify-run `ERROR` (something could not
+be read) is run again; nothing is dispatched or approved meanwhile.
+
+**The limit.** If P1 (a run that became `<A>`, as defined above) never passes verify-run, stop. `--rollout` is refused: P1 is `<A>` now, so either `<A>` is `<T>`
 (the bootstrap does not apply) or `<A>` is not an ancestor of `<T>`, and P1's workflow has the new shape in any case. When P1's
 commit descends from `<M>` and is not `<M>`, the recovery of step 2 of "Before every index and mirror approval" stops even with
 `--owner-agreed`: its read-only verify-run needs the ledger, and no ledger exists, which is a local error that no flag goes past.
@@ -1111,7 +1118,7 @@ Found in review, accepted, and named here so nobody counts on more than the tool
 - SemVer case: `1.0.0-RC.1` and `1.0.0-rc.1` are two versions of one id and may collide on a case-insensitive filesystem (the
   installer's folder keys). Carried to the desktop.
 - An edge that redirects (or refuses) only some requests can answer verify-run's second read (the probe) with a 2xx, 5xx or 429, so
-  a live read refused as "not reachable" can still be classed as transient (`unreadable`) and the recovery goes on without the owner.
+  a live read refused as "not reachable" can still be classed as transient (`unreadable`) and the recovery goes on without the owner's decision.
 - The parent check does not bind who authored `<H>`; step 1.5 (`git merge --no-ff <H>`) covers it.
 - A file without a final newline gets `\n` added by `yamlsub`: a false refusal only.
 - A write-access re-run of a run of this repository started by another event, with a successful `sign` in attempt 2, is an `ERROR` in
