@@ -18,6 +18,8 @@
 // 6. tools/publish/verify-live.mjs --target production, the file beside this one (so the trusted worktree's code, never <B>'s), run
 //    as a child process without the gh token, exits 0 and its verdict names the same generated: the head, its Cache-Control and
 //    Date, the catalog and every archive of the live catalog (size, SHA-256 and contents), whatever the trusted worktree last saw;
+//    a read that says nothing about the index (its FAIL unreadable line: another status such as 429 or 503, a network error, a
+//    time-out) is an ERROR, run again later, as a live index that cannot be read in step 4 is;
 // 7. the ledger (ruling R11, ~/.local/state/eve-cyno/plugins-verified.tsv; always named with --ledger) is a regular file whose newest
 //    line has a generated older than the live one (no replay of an older verified head); a missing ledger only with --first, which
 //    creates it, and --first with a ledger is refused.
@@ -215,6 +217,7 @@ export async function verifyRun({ runId, env, repoDir, trustedDir, ledger, first
     const v = await verifyLive({ prefix, keyFiles, env });
     if (v.why) return error(v.why);
     if (v.code === 2) return error(`verify-live refused its arguments: ${v.last}`);
+    if (v.code === 1 && v.last.startsWith('FAIL unreadable ')) return error(`verify-live could not read the live index now (${v.last}); run again later`);
     if (v.code !== 0) return fail(`verify-live exited ${v.code}: ${v.last}`);
     if (v.last !== `LIVE VERIFIED ${prefix} generated ${generated}`) return fail(`verify-live read another head than the one checked here: ${v.last}`);
     lines.push(`verify-live: ${v.last}`);

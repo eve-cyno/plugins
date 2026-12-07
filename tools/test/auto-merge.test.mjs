@@ -10,10 +10,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { after, describe, test } from 'node:test';
 import { DISCLAIMER, DISCLAIMERS, autoMerge, hasDisclaimer } from '../auto-merge.mjs';
-
-const INTEL = 'EVE Online and its data are the property of Fenris Creations. Not affiliated with Fenris Creations.';
 import { REVIEWER, envDoc, makeGhStub, stubEnv } from './ghstub.mjs';
 import { cacheArchive, manifest, pluginEntry, pluginZip, run as runTool, sha, version, writeTree } from './trees.mjs';
+
+const INTEL = 'EVE Online and its data are the property of Fenris Creations. Not affiliated with Fenris Creations.';
 
 const temps = [];
 after(() => { for (const t of temps) fs.rmSync(t, { recursive: true, force: true }); });

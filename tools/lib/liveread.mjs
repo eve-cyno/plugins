@@ -6,7 +6,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
-import { ROOT, pacer } from './indexbuild.mjs';
+import { ROOT, pacer, servedAnswer } from './indexbuild.mjs';
 import { fetchCapped } from '../../vendor/eve-cyno-host/scripts/release-lib.mjs';
 
 const require = createRequire(import.meta.url);
@@ -16,7 +16,8 @@ const UA = 'EVE-Cyno-plugins-verify';
 /**
  * Downloads the head, its signature, the catalog the head names and every archive the catalog names from `prefix` into the new
  * folder `dir`, one request at a time through `pace`. Resolves {ok: true, served, head, catalogName, archives} (served: name to
- * {cacheControl, date}) or {ok: false, why, served}. Nothing is verified here: the head is parsed only to find the catalog's name.
+ * {cacheControl, date}) or {ok: false, why, unreadable, served} (unreadable: a read that says nothing about what is served, not
+ * servedAnswer: another status such as 429 or 503, a network error, a time-out). Nothing is verified here: the head is parsed only to find the catalog's name.
  */
 export async function downloadServed({ prefix, dir, pace = pacer() }) {
   const served = {};
@@ -24,7 +25,7 @@ export async function downloadServed({ prefix, dir, pace = pacer() }) {
     await pace();
     const chunks = [];
     const r = await fetchCapped(prefix + name, max, c => chunks.push(c), timeoutMs, UA);
-    if (!r.ok) return { why: `${name}: ${r.why}` };
+    if (!r.ok) return { why: `${name}: ${r.why}`, unreadable: !servedAnswer(r.why) };
     served[name] = { cacheControl: r.cacheControl, date: r.date };
     const f = path.join(dir, ...name.split('/'));
     fs.mkdirSync(path.dirname(f), { recursive: true });
@@ -32,17 +33,17 @@ export async function downloadServed({ prefix, dir, pace = pacer() }) {
     fs.writeFileSync(f, bytes, { flag: 'wx' });
     return { bytes };
   };
-  const failed = (why) => ({ ok: false, why, served });
+  const failed = (why, unreadable = false) => ({ ok: false, why, unreadable, served });
   fs.mkdirSync(dir, { mode: 0o700 });
   const h = await get('index.json', I.MAX_HEAD_BYTES);
-  if (h.why) return failed(h.why);
+  if (h.why) return failed(h.why, h.unreadable);
   const s = await get('index.json.minisig', I.MAX_INDEX_SIG_BYTES);
-  if (s.why) return failed(s.why);
+  if (s.why) return failed(s.why, s.unreadable);
   let head;
   try { head = I.parseIndexHead(h.bytes, prefix); } catch (e) { return failed(`index.json: the app refuses it (${e?.message ?? 'bad_index'})`); }
   const catalogName = head.catalog.url.slice(prefix.length);
   const c = await get(catalogName, head.catalog.size);
-  if (c.why) return failed(c.why);
+  if (c.why) return failed(c.why, c.unreadable);
   if (!I.catalogMatches(c.bytes, head)) return failed(`${catalogName}: its size or SHA-256 is not the one the head names`);
   let cat;
   try { cat = I.parseCatalog(c.bytes, head, { prefix }); } catch (e) { return failed(`${catalogName}: the app refuses it (${e?.message ?? 'bad_index'})`); }
@@ -50,7 +51,7 @@ export async function downloadServed({ prefix, dir, pace = pacer() }) {
   for (const l of cat.plugins) for (const v of l.versions) archives.set(v.archive.url.slice(prefix.length), v.archive.size);
   for (const [name, size] of archives) {
     const x = await get(name, size, 600_000);
-    if (x.why) return failed(x.why);
+    if (x.why) return failed(x.why, x.unreadable);
   }
   return { ok: true, served, head, catalogName, archives: [...archives.keys()] };
 }

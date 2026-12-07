@@ -298,7 +298,8 @@ const jobsOf = (w) => (w && isMap(w.doc.jobs) ? w.doc.jobs : Object.create(null)
 /** The ifs of a job and of its steps written without `${{`: GitHub reads each such value whole as one expression. */
 const bareIfs = (job) => [job, ...stepsOf(job)].map((n) => (isMap(n) ? n.if : undefined)).filter((v) => typeof v === 'string' && !v.includes('${{'));
 
-function triggersOf(on) {
+/** The triggers of a workflow's `on` value, as C-WF1 reads them: a name, a list of names, or the keys of a mapping. */
+export function triggersOf(on) {
   if (typeof on === 'string') return [on];
   if (Array.isArray(on)) return on.map(String);
   return keys(on);

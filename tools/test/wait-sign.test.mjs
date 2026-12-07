@@ -42,38 +42,41 @@ async function poll(answers, o = {}) {
   return { ...r, calls, lines, sleeps: clock.sleeps };
 }
 
+/** Each fake-clock case ends in milliseconds; a loop the fake clock never ends fails at 10 s instead of hanging the suite. */
+const FAKE = { timeout: 10_000 };
+
 describe('WS-1 a completed signing job', () => {
-  test('success: SIGNED sign, exit 0, one read of attempt 1', async () => {
+  test('success: SIGNED sign, exit 0, one read of attempt 1', FAKE, async () => {
     const r = await poll([[job('build', 'completed', 'success'), job('sign', 'completed', 'success'), job('sign-test', 'completed', 'skipped'), job('upload', 'in_progress')]]);
     assert.equal(r.code, 0);
     assert.deepEqual(r.lines, ['SIGNED sign']);
     assert.deepEqual(r.calls, [ENDPOINT]);
   });
   for (const c of ['failure', 'cancelled', 'skipped', 'timed_out', 'action_required', 'neutral', 'stale', 'something-new']) {
-    test(`${c}: NOT SIGNED sign ${c}, exit 1`, async () => {
+    test(`${c}: NOT SIGNED sign ${c}, exit 1`, FAKE, async () => {
       const r = await poll([[job('sign', 'completed', c)]]);
       assert.equal(r.code, 1);
       assert.deepEqual(r.lines, [`NOT SIGNED sign ${c}`]);
     });
   }
-  test('completed without a conclusion: NOT SIGNED, exit 1', async () => {
+  test('completed without a conclusion: NOT SIGNED, exit 1', FAKE, async () => {
     const r = await poll([[job('sign', 'completed', null)]]);
     assert.equal(r.code, 1);
     assert.equal(r.lines.at(-1), 'NOT SIGNED sign none');
   });
-  test('a conclusion with control characters stays one printable line', async () => {
+  test('a conclusion with control characters stays one printable line', FAKE, async () => {
     const r = await poll([[job('sign', 'completed', 'x\n::error::y\r##[z')]]);
     assert.equal(r.code, 1);
     assert.equal(r.lines.length, 1);
     assert.match(r.lines[0], /^NOT SIGNED sign [\x20-\x7e]+$/);
     assert.doesNotMatch(r.lines[0], /##\[/);
   });
-  test('target test waits for sign-test; a skipped sign does not count', async () => {
+  test('target test waits for sign-test; a skipped sign does not count', FAKE, async () => {
     const r = await poll([[job('sign', 'completed', 'skipped'), job('sign-test', 'completed', 'success')]], { target: 'test' });
     assert.equal(r.code, 0);
     assert.deepEqual(r.lines, ['SIGNED sign-test']);
   });
-  test('target production: a successful sign-test never counts as sign', async () => {
+  test('target production: a successful sign-test never counts as sign', FAKE, async () => {
     const r = await poll([[job('sign-test', 'completed', 'success')]]);
     assert.equal(r.code, 1);
     assert.equal(r.lines.at(-1), 'NOT SIGNED sign error');
@@ -81,30 +84,30 @@ describe('WS-1 a completed signing job', () => {
 });
 
 describe('WS-2 polling and the deadline (fake clock)', () => {
-  test('waiting, queued, in progress, then success: SIGNED after polls of --poll-s', async () => {
+  test('waiting, queued, in progress, then success: SIGNED after polls of --poll-s', FAKE, async () => {
     const r = await poll([[job('sign', 'waiting')], [job('sign', 'queued')], [job('sign', 'in_progress')], [job('sign', 'completed', 'success')]]);
     assert.equal(r.code, 0);
     assert.deepEqual(r.lines.filter((l) => /SIGNED/.test(l)), ['SIGNED sign']);
     assert.equal(r.calls.length, 4);
     assert.deepEqual(r.sleeps, [15_000, 15_000, 15_000]);
   });
-  test('pending and requested are waiting states too', async () => {
+  test('pending and requested are waiting states too', FAKE, async () => {
     const r = await poll([[job('sign', 'pending')], [job('sign', 'requested')], [job('sign', 'completed', 'success')]]);
     assert.equal(r.code, 0);
   });
-  test('still waiting at the deadline: NOT SIGNED sign timeout, exit 1', async () => {
+  test('still waiting at the deadline: NOT SIGNED sign timeout, exit 1', FAKE, async () => {
     const r = await poll([[job('sign', 'waiting')]], { timeoutMs: 60_000, pollMs: 15_000 });
     assert.equal(r.code, 1);
     assert.equal(r.lines.at(-1), 'NOT SIGNED sign timeout');
     assert.equal(r.sleeps.reduce((a, b) => a + b, 0), 60_000);
     assert.equal(r.calls.length, 5);
   });
-  test('the last sleep never passes the deadline', async () => {
+  test('the last sleep never passes the deadline', FAKE, async () => {
     const r = await poll([[job('sign', 'in_progress')]], { timeoutMs: 40_000, pollMs: 15_000 });
     assert.equal(r.lines.at(-1), 'NOT SIGNED sign timeout');
     assert.deepEqual(r.sleeps, [15_000, 15_000, 10_000]);
   });
-  test('success read at the deadline still counts', async () => {
+  test('success read at the deadline still counts', FAKE, async () => {
     const r = await poll([[job('sign', 'waiting')], [job('sign', 'completed', 'success')]], { timeoutMs: 15_000, pollMs: 15_000 });
     assert.equal(r.code, 0);
     assert.deepEqual(r.lines, ['SIGNED sign']);
@@ -121,42 +124,42 @@ describe('WS-3 doubt about the job list: ERROR, then NOT SIGNED', () => {
     assert.equal(r.lines[1], `NOT SIGNED ${o?.target === 'test' ? 'sign-test' : 'sign'} error`);
     assert.equal(r.calls.length, 1, 'no further read after a refusal');
   };
-  test('two jobs named sign', () => refused([job('sign', 'completed', 'success'), job('sign', 'completed', 'success')], /2 jobs named sign/));
-  test('no job named sign', () => refused([job('build', 'completed', 'success'), job('upload', 'in_progress')], /0 jobs named sign/));
-  test('a job name that differs in case or spaces is not sign', () => refused([job('Sign', 'completed', 'success'), job('sign ', 'completed', 'success')], /0 jobs named sign/));
-  test('a job of another attempt', () => refused([job('sign', 'completed', 'success', { run_attempt: 2 })], /attempt/));
-  test('a job without a run_attempt', () => refused([job('sign', 'completed', 'success', { run_attempt: undefined })], /attempt/));
-  test('a job of another run', () => refused([job('sign', 'completed', 'success', { run_id: RUN + 1 })], /run/));
-  test('an unknown status', () => refused([job('sign', 'mystery')], /status/));
-  test('a job that is not an object', () => refused([null, job('sign', 'completed', 'success')], /not a job/));
-  test('a job without a string name', () => refused([job(7, 'completed', 'success'), job('sign', 'completed', 'success')], /not a job/));
-  test('a list that is not a list', async () => {
+  test('two jobs named sign', FAKE, () => refused([job('sign', 'completed', 'success'), job('sign', 'completed', 'success')], /2 jobs named sign/));
+  test('no job named sign', FAKE, () => refused([job('build', 'completed', 'success'), job('upload', 'in_progress')], /0 jobs named sign/));
+  test('a job name that differs in case or spaces is not sign', FAKE, () => refused([job('Sign', 'completed', 'success'), job('sign ', 'completed', 'success')], /0 jobs named sign/));
+  test('a job of another attempt', FAKE, () => refused([job('sign', 'completed', 'success', { run_attempt: 2 })], /attempt/));
+  test('a job without a run_attempt', FAKE, () => refused([job('sign', 'completed', 'success', { run_attempt: undefined })], /attempt/));
+  test('a job of another run', FAKE, () => refused([job('sign', 'completed', 'success', { run_id: RUN + 1 })], /run/));
+  test('an unknown status', FAKE, () => refused([job('sign', 'mystery')], /status/));
+  test('a job that is not an object', FAKE, () => refused([null, job('sign', 'completed', 'success')], /not a job/));
+  test('a job without a string name', FAKE, () => refused([job(7, 'completed', 'success'), job('sign', 'completed', 'success')], /not a job/));
+  test('a list that is not a list', FAKE, async () => {
     const r = await poll([{ items: { jobs: [] } }]);
     assert.equal(r.code, 1);
     assert.equal(r.lines.at(-1), 'NOT SIGNED sign error');
   });
-  test('target test: two jobs named sign-test', () => refused([job('sign-test', 'completed', 'success'), job('sign-test', 'waiting')], /2 jobs named sign-test/, { target: 'test' }));
+  test('target test: two jobs named sign-test', FAKE, () => refused([job('sign-test', 'completed', 'success'), job('sign-test', 'waiting')], /2 jobs named sign-test/, { target: 'test' }));
 });
 
 describe('WS-4 API errors: three tries per read', () => {
-  test('two errors then success: SIGNED', async () => {
+  test('two errors then success: SIGNED', FAKE, async () => {
     const r = await poll([{ error: 'x: gh api exited 1: boom' }, { error: 'y' }, [job('sign', 'completed', 'success')]]);
     assert.equal(r.code, 0);
     assert.equal(r.lines.at(-1), 'SIGNED sign');
     assert.equal(r.calls.length, 3);
   });
-  test('three errors: ERROR, NOT SIGNED sign error, exit 1, no fourth read', async () => {
+  test('three errors: ERROR, NOT SIGNED sign error, exit 1, no fourth read', FAKE, async () => {
     const r = await poll([{ error: 'gh api exited 1: HTTP 502' }]);
     assert.equal(r.code, 1);
     assert.equal(r.calls.length, 3);
     assert.match(r.lines.at(-2), /^ERROR: .*3 tries.*HTTP 502/);
     assert.equal(r.lines.at(-1), 'NOT SIGNED sign error');
   });
-  test('errors after a waiting read count afresh per read', async () => {
+  test('errors after a waiting read count afresh per read', FAKE, async () => {
     const r = await poll([[job('sign', 'waiting')], { error: 'a' }, { error: 'b' }, [job('sign', 'completed', 'success')]]);
     assert.equal(r.code, 0);
   });
-  test('a getJobs that throws counts as an API error', async () => {
+  test('a getJobs that throws counts as an API error', FAKE, async () => {
     const clock = fakeClock();
     const lines = [];
     const r = await waitSign({ runId: RUN, target: 'production', timeoutMs: 60_000, pollMs: 15_000, now: clock.now, sleep: clock.sleep,

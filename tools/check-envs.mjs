@@ -18,9 +18,11 @@
 //   through, an ALARM. No probe sends a DELETE: with Actions write one could succeed.
 //   Requests: three read lists; one names a run that does not exist and asks to reject; the dispatch names the ref PROBE_REF, which
 //   two GETs must first show is neither a branch nor a tag (exactly 404 each), of check.yml, whose only trigger at <B> must be
-//   pull_request (wfrules TRIGGERS, read from <B> with git); on any other answer or text the dispatch is not sent. Either fact
-//   alone makes GitHub refuse it, so the dispatch starts nothing; were both to change between the reads and the POST, the worst case
-//   is one read-only check.yml run. One PUT names the environment PROBE_ENV, which a GET must first show does not exist (exactly
+//   pull_request (wfrules TRIGGERS, read from <B> with git); on any other answer or text the dispatch is not sent. Only the missing
+//   ref makes GitHub refuse it: GitHub checks the workflow_dispatch trigger in check.yml at the dispatched ref, not at <B>, so the
+//   trigger read at <B> keeps the probe from naming a workflow the repository means to dispatch, and does not by itself stop a run.
+//   Were the ref created between the reads and the POST, from a commit whose check.yml has a workflow_dispatch trigger, the worst
+//   case is one read-only check.yml run on it; a dispatch with no answer may have been sent, and its FAIL line says where to look. One PUT names the environment PROBE_ENV, which a GET must first show does not exist (exactly
 //   404; on any other answer the PUT is not sent). A token wrongly allowed to make it creates PROBE_ENV, and the check then fails
 //   with an ALARM line, first in the output and on stderr, that names the environment the owner deletes;
 // - the six secrets and variables the workflows read (STORED) are each set once in their environment with a valid updated_at, which
@@ -46,7 +48,7 @@ import { pathToFileURL } from 'node:url';
 import { gitArgs, gitEnv } from './lib/gitsafe.mjs';
 import { REPO, getAll, getJson, oneLine, probe } from './lib/github.mjs';
 import { reviewerOf } from './lib/reviewer.mjs';
-import { TRIGGERS } from './lib/wfrules.mjs';
+import { TRIGGERS, triggersOf } from './lib/wfrules.mjs';
 import { parseYaml } from './lib/yamlsub.mjs';
 
 export const PROBE_MESSAGE = 'Resource not accessible by personal access token';
@@ -68,10 +70,11 @@ const RULE_TYPES = new Set(['required_reviewers', 'branch_policy']);
 const REV_RE = /^[0-9a-f]{40}$/;
 /**
  * expect 403: refused exactly (probeProblem); expect 200: allowed, a list of secrets; expect 422: a dispatch refused for one of
- * DISPATCH_MESSAGES. `creates`: the probe's environment must not exist. `dispatches`: dispatchProblems must hold first.
+ * DISPATCH_MESSAGES. `creates`: the probe's environment must not exist. `dispatches`: dispatchProblems must hold first. `on404`: what
+ * an HTTP 404 may mean, added to the FAIL line (none when absent).
  */
 export const PROBES = Object.freeze([
-  { key: 'admin', name: 'Administration', expect: 403, method: 'GET', endpoint: `${R}/keys`, on404: '' },
+  { key: 'admin', name: 'Administration', expect: 403, method: 'GET', endpoint: `${R}/keys` },
   { key: 'env', name: 'Environments', expect: 200, method: 'GET', endpoint: `${R}/environments/index/secrets` },
   { key: 'secrets', name: 'Secrets', expect: 200, method: 'GET', endpoint: `${R}/actions/secrets` },
   {
@@ -81,9 +84,9 @@ export const PROBES = Object.freeze([
   },
   {
     key: 'dispatch', name: 'Actions write (dispatch)', expect: 422, method: 'POST', endpoint: `${R}/actions/workflows/${PROBE_WORKFLOW}/dispatches`,
-    fields: ['-f', `ref=${PROBE_REF}`], on404: '', dispatches: PROBE_WORKFLOW,
+    fields: ['-f', `ref=${PROBE_REF}`], dispatches: PROBE_WORKFLOW,
   },
-  { key: 'envcreate', name: 'Administration (create environment)', expect: 403, method: 'PUT', endpoint: `${R}/environments/${PROBE_ENV}`, on404: '', creates: PROBE_ENV },
+  { key: 'envcreate', name: 'Administration (create environment)', expect: 403, method: 'PUT', endpoint: `${R}/environments/${PROBE_ENV}`, creates: PROBE_ENV },
 ]);
 /**
  * The secrets and variables the workflows read, each in its environment: the reviewer compares the printed updated_at with the day
@@ -157,7 +160,7 @@ function policyProblems(items) {
 
 /** The result of one probe: '' on a pass, else why it fails. */
 export function probeProblem(answer, pr) {
-  if (answer.error) return `no answer (${oneLine(answer.error)})`;
+  if (answer.error) return `no answer (${oneLine(answer.error)})${pr.dispatches ? `; it may have been sent; check Actions for a ${pr.dispatches} run on ${PROBE_REF}` : ''}`;
   if (pr.expect === 200) {
     if (answer.status !== 200) return `HTTP ${answer.status}, expected 200 (the agents' token holds Secrets and Environments, read and write, owner decision 2026-11-18)`;
     const b = answer.body;
@@ -175,7 +178,7 @@ export function probeProblem(answer, pr) {
     }
     return `HTTP ${answer.status}`;
   }
-  if (answer.status !== 403) return `HTTP ${answer.status}${answer.status === 404 ? pr.on404 : ''}`;
+  if (answer.status !== 403) return `HTTP ${answer.status}${answer.status === 404 ? pr.on404 ?? '' : ''}`;
   const msg = isObj(answer.body) ? answer.body.message : undefined;
   if (msg !== PROBE_MESSAGE) return `HTTP 403 with message ${typeof msg === 'string' ? JSON.stringify(oneLine(msg)) : '(none)'}, not "${PROBE_MESSAGE}"`;
   const rem = answer.headers.get('x-ratelimit-remaining');
@@ -222,9 +225,6 @@ export async function identityHits(repoDir, rev, who, env) {
   const commits = log.stdout.split('\x01').filter(Boolean).filter((c) => re.test(c)).map((c) => c.slice(0, 40));
   return { paths, files, commits };
 }
-
-/** The triggers of a workflow's `on` value, as C-WF1 reads them: a name, a list of names, or the keys of a mapping. */
-const triggersOf = (on) => (typeof on === 'string' ? [on] : Array.isArray(on) ? on.map(String) : isObj(on) ? Object.keys(on) : []);
 
 /**
  * Why the dispatch probe must not be sent, one reason each (empty: it may be sent): the workflow at <B> (`rev` in `repoDir`) has a

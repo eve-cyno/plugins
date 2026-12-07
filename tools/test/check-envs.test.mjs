@@ -319,7 +319,7 @@ describe('C-ENV1 the six probes of the agents\' token', () => {
     test(`CE-probe-${pr.key}-ratelimit-403: x-ratelimit-remaining 0 fails`, async () => { await fails(at(http(403, PROBE_MESSAGE, '0')), new RegExp(`FAIL probe ${name}: .*x-ratelimit-remaining 0`)); });
     test(`CE-probe-${pr.key}-429 fails`, async () => { await fails(at(http(429, 'API rate limit exceeded')), new RegExp(`FAIL probe ${name}: HTTP 429`)); });
     test(`CE-probe-${pr.key}-other-message fails`, async () => { await fails(at(http(403, 'Must have admin rights to Repository.')), new RegExp(`FAIL probe ${name}: HTTP 403 with message "Must have admin rights`)); });
-    test(`CE-probe-${pr.key}-404-fails`, async () => { await fails(at(http(404, 'Not Found')), new RegExp(`FAIL probe ${name}: HTTP 404`)); });
+    test(`CE-probe-${pr.key}-404-fails`, async () => { await fails(at(http(404, 'Not Found')), new RegExp(`^FAIL probe ${name}: HTTP 404(?: \\(.+\\))?$`, 'm')); }); // a probe without on404 adds nothing
     test(`CE-probe-${pr.key}-2xx fails`, async () => { await fails(at(http(pr.method === 'GET' ? 200 : 204)), new RegExp(`FAIL probe ${name}: HTTP 20[04]`)); });
   }
   test('CE-probe-404-meaning: a 404 on a request for a run or artifact that does not exist says what the token could do', async () => {
@@ -410,6 +410,19 @@ describe('C-ENV1 the dispatch probe: Actions write is allowed, and the dispatch 
     await fails(at(http(429, 'API rate limit exceeded')), /^FAIL probe Actions write \(dispatch\): HTTP 429$/m);
     await fails(at(http(502, 'Server Error')), /^FAIL probe Actions write \(dispatch\): HTTP 502$/m);
     await fails(at({ stdout: '', stderr: 'error connecting to api.github.com\n', exit: 1 }), /^FAIL probe Actions write \(dispatch\): no answer/m);
+  });
+  test('CE-dispatch-no-answer-hint: a dispatch with no answer may have been sent; the line says where to look', async () => {
+    await fails(at({ stdout: '', stderr: 'error connecting to api.github.com\n', exit: 1 }),
+      /^FAIL probe Actions write \(dispatch\): no answer \(.*\); it may have been sent; check Actions for a check\.yml run on c-env1-probe-no-such-ref$/m);
+    const r = await fails({ probes: { admin: { stdout: '', stderr: 'error connecting to api.github.com\n', exit: 1 } } }, /^FAIL probe Administration: no answer \([^)]*\)$/m);
+    assert.doesNotMatch(r.text, /^FAIL probe Administration: .*may have been sent/m, 'a GET sends nothing');
+  });
+  test('CE-rev-guard: <B> not 40 lower-case hex (HEAD, upper case) is never given to git; no dispatch is sent', async () => {
+    for (const rev of ['HEAD', good.rev.toUpperCase(), `${good.rev}\n`]) {
+      const r = await fails({}, /^FAIL identity: the commit .* is not 40 lower-case hex$/m, { rev });
+      assert.match(r.text, /^FAIL probe Actions write \(dispatch\): \.github\/workflows\/check\.yml could not be read at <B>$/m);
+      assert.ok(!dispatched(r), `no POST (${JSON.stringify(rev)})`);
+    }
   });
   test('CE-dispatch-ref-exists fails and sends no POST: a branch or a tag of that name would let the dispatch start a run', async () => {
     const found = http(200, null, '4999', JSON.stringify({ ref: `refs/heads/${PROBE_REF}`, object: { sha: 'a'.repeat(40), type: 'commit' } }));

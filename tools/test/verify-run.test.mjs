@@ -65,9 +65,9 @@ async function publish(name, tree) {
   walk('');
   live[name] = { objects, generated, headSha: sha256(head) };
 }
-function serve(objects) {
+function serve(objects, edge = {}) {
   current = path.join(tempDir('vr-bucket'), 'bucket.json');
-  writeBucket(current, { objects });
+  writeBucket(current, { objects, edge });
 }
 function trustedAt(rev) {
   const dir = path.join(tempDir('vr-trusted'), 'trusted');
@@ -163,8 +163,8 @@ function ledgerWith(text) {
 }
 
 /** One verifyRun; every refusal leaves the ledger as it was. */
-async function verify({ spec = {}, objects = live.B.objects, trusted = trustedT, ledger = ledgerWith(`${oldLine()}\n`), first = false, keyFiles = [PUB], now, later = null, hook = null } = {}) {
-  serve(objects);
+async function verify({ spec = {}, objects = live.B.objects, trusted = trustedT, ledger = ledgerWith(`${oldLine()}\n`), first = false, keyFiles = [PUB], now, later = null, hook = null, edge = {} } = {}) {
+  serve(objects, edge);
   const before = fs.existsSync(ledger) ? fs.readFileSync(ledger, 'utf8') : null;
   const { env, log } = stubEnv(BIN, routes(spec), temps);
   // `later`: the spec the routes take once the live side is first read (a run created while the tool reads the live index).
@@ -296,6 +296,13 @@ describe('verify-run', () => {
   test('VR-revocation-missing: a revocation of revoked.json is not live', async () => fails(await verify({ objects: live.NOREV.objects }), /revocation on main only/));
   test('VR-archive-size: an added archive served shorter', async () => fails(await verify({ objects: corrupt((b) => b.subarray(0, b.length - 1)) }), /verify-live/));
   test('VR-archive-sha: an added archive served with another byte', async () => fails(await verify({ objects: corrupt((b) => Buffer.concat([b.subarray(0, b.length - 1), Buffer.from([b.at(-1) ^ 1])])) }), /verify-live/));
+  test('VR-live-unreadable: verify-live cannot read an archive now (503, 429): ERROR, not FAIL; a 404 is a FAIL', async () => {
+    const k = `v1/archives/${sha(A110)}.zip`;
+    for (const status of [503, 429]) {
+      errs(await verify({ edge: { [k]: { status } } }), new RegExp(`^ERROR: verify-live could not read the live index now \\(FAIL unreadable .*HTTP ${status}\\); run again later$`));
+    }
+    fails(await verify({ edge: { [k]: { status: 404 } } }), /^FAIL: verify-live exited 1: FAIL read .*HTTP 404$/);
+  });
   test('VR-not-ancestor: the trusted HEAD is not an ancestor of <B>', async () => fails(await verify({ trusted: trustedS }), /not an ancestor/));
   test('VR-replay: the ledger already holds a head as new as the live one', async () => fails(await verify({ ledger: ledgerWith(`${oldLine()}\n${ledgerLine(live.B.generated)}\n`) }), /replay/));
 
