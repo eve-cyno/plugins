@@ -52,7 +52,12 @@ first production run whose `sign` and `upload` succeeded, `<X>`, the commit the 
 which comes before the first merge and the first tool run). The
 commands are written for a shell in `<checkout>`: `node ../eve-cyno-plugins-trusted/tools/...` runs the trusted copy, and the
 checkout under review is only ever named as `--repo-dir`, `--dir` or `--repo`, never run. The worktree has its own
-`npm ci --ignore-scripts` and is never edited. It moves only to a commit the owner has read: never to the commit under review while
+`npm ci --ignore-scripts` and is never edited. **No npm command ever runs in `<checkout>`** (the working checkout where merges
+happen). The tools import `ajv` and `semver` from the `node_modules` beside them, which git ignores, so neither `rev-parse HEAD`
+nor `status --porcelain` proves those packages: only an `npm ci --ignore-scripts` from a lock the owner read does. An npm command
+in `<checkout>` installs or runs what the commit checked out there names (its lock file, its scripts), a commit under review
+included. `npm ci` runs only in the trusted worktree (with `--ignore-scripts`, after the owner read the lock) and in throwaway worktrees,
+such as the one a change is made and tested in. It moves only to a commit the owner has read: never to the commit under review while
 he reads it (the vendor check of "Owner steps before the first production publish", step 0.2, reads that commit's tree from the
 unmoved worktree). To set it up at `<X>`, and to move it to a later commit read in full once the coordinator has recorded the
 owner's `read in full` message (step 4 of "Before every index and mirror approval"):
@@ -301,8 +306,11 @@ Result: 2026-11-19, on `target: test` run 44491400412 (commit `6925bbf`) waiting
 
 This comes before **every** approval of `index` and `mirror`: both workflows, both targets (a `target: test` run has a `mirror`
 approval only). A production run asks for both at the same time, and the owner approves both in one dialog (step 7), after one
-reading. The coordinator runs steps 1 to 4 and 6 and hands over their output; the owner opens the two links of step 5 in a browser,
-reads what `RANGE OWNER` names, and approves only from GitHub Mobile. `<B>` is the run's single commit (`github.sha`, shown on the
+reading. The coordinator runs steps 1 to 3, its part of step 4 (the vendor check, the record and the move) and step 6, and hands
+over their output; in step 4, a first publish only, the owner reads `<B>` in full and says "read in full <B>". The owner opens the
+two links of step 5 in a browser, reads what `RANGE OWNER` names and, when step 2 printed a `NOTE third-party entries in range`
+line or the range changes `revoked.json`, those entries and the revocations in the run summary and the pull request; he approves
+only from GitHub Mobile. `<B>` is the run's single commit (`github.sha`, shown on the
 run page).
 
 1. **Settings and workflows.** The coordinator has run, for this run, the trusted worktree's tools ("Roles") in a shell in
@@ -351,7 +359,9 @@ run page).
    It reads the reviewer from environment `index`, and prints `<B>`, one `skip` line per newer run with the reason, `<A>` with its
    run, `A MATCHES TRUSTED HEAD` (`<A>` must be the trusted worktree's commit `<T>`; otherwise, with `--repo-dir`, the recovery
    below decides before the compare request, and without it `NO APPROVAL`), the compare status and the compare link. With `--repo-dir` it then reads `<A>...<B>` in the checkout and prints a
-   `NOTE` line naming the changed entries that are not `firstParty: true` at `<B>`, then exactly one `RANGE` line (step 5):
+   `NOTE third-party entries in range: <ids>` line naming the ids of the changed `entries/<id>.json` files that are not
+   `firstParty: true` at `<B>` (a deleted entry included; only when there is one, and past 50 ids it ends `... (<n> entries in
+   all)`; the owner reads them, step 5), then exactly one `RANGE` line (step 5):
    `RANGE ENTRIES-ONLY`, `RANGE VENDOR <D>`, `RANGE OWNER <names>` or `RANGE REFUSED vendor+<tool>` (`NO APPROVAL`). A fork can change `publish.yml` to run on `pull_request` and name its branch `main`. Its
    run then has the path and branch of a run of `main`. A run of another head repository is skipped before its approvals and jobs are
    read, and a re-run of one never stops the review. A run of this repository started by another event (a commit on `main` that
@@ -415,8 +425,9 @@ run page).
    ```
 
    It must end `LIVE VERIFIED <P> generated <iso>`. The coordinator compares that `generated` with the newest line of the ledger
-   `~/.local/state/eve-cyno/plugins-verified.tsv` (`VERIFIED run <id> commit <B> generated <iso> head-sha256 <hex>`, one line per
-   verified production run, written only by `tools/verify-run.mjs`, "Publishing" step 4), and that line's commit with `<A>`.
+   `~/.local/state/eve-cyno/plugins-verified.tsv` (the words of verify-run's line `VERIFIED run <id> commit <B> generated <iso>
+   head-sha256 <hex>`, separated by TABs, not spaces; one line per verified production run, written only by `tools/verify-run.mjs`,
+   "Publishing" step 4), and that line's commit with `<A>`.
    **No approval** when: the live `generated` is older than the ledger's newest (an older verified head was replayed); the live
    `generated` is on no ledger line (until it is understood); or the ledger's newest line does not name `<A>`'s commit. In the
    recovery of step 2 (`A UNVERIFIED <A>` or `A FAILED <A>`) the live head is `<A>`'s or a newer run's and was never verified, so
@@ -450,11 +461,19 @@ run page).
    links, and the owner opens both on every release, whatever the `RANGE` line says (ruling R7): `<A>`'s run page
    (`https://github.com/eve-cyno/plugins/actions/runs/<run of A>`: his own `index` approval, at commit `<A>`) and the file list of
    `https://github.com/eve-cyno/plugins/compare/<A>...<B>`. The tools' output is agent output; these two pages are his own check
-   that `<A>` is a run he approved and that the range holds what the `RANGE` line says. Then, by the `RANGE` line:
-   - `RANGE ENTRIES-ONLY`: the file list shows only `entries/<id>.json` files and `revoked.json`. Nothing more to read; the
-     entries and revocations were read or checked at their merge ("Publishing", step 1).
+   that `<A>` is a run he approved and that the range holds what the `RANGE` line says. In the recovery of step 2 (`A UNVERIFIED`
+   or `A FAILED`) the two links are `<T>`'s run page and the compare view `<T>...<B>`, and every `<A>...<B>` in this step reads
+   `<T>...<B>`: the tool reads the range from `<T>`.
+   **Third-party entries and revocations, whatever the `RANGE` line.** When step 2 printed `NOTE third-party entries in range:
+   <ids>`, or the file list shows `revoked.json`, the owner reads each entry the `NOTE` names and every revocation in the range in
+   the run summary (what `build` publishes from them) and in the pull request that merged each of them; anything unexpected: no
+   approval. A `NOTE` that ends `... (<n> entries in all)` names fewer ids than it counts: he reads every entry in the file list
+   that is not `firstParty: true` at `<B>`. Then, by the `RANGE` line:
+   - `RANGE ENTRIES-ONLY`: the file list shows only `entries/<id>.json` files and `revoked.json`. With no `NOTE` line and
+     `revoked.json` unchanged, nothing more to read: only first-party entries changed, checked at their merge ("Publishing",
+     step 1).
    - `RANGE VENDOR <D>`: those files and `vendor/eve-cyno-host/` only. The coordinator runs the vendor check of step 0.2 of "Owner
-     steps before the first production publish" for `<B>` from the unmoved worktree (at `<A>`) and hands over its output. A `PASS`
+     steps before the first production publish" for `<B>` from the unmoved worktree (at `<A>`, or `<T>` in the recovery) and hands over its output. A `PASS`
      (`<D>` on desktop `main`, no difference from a fresh make) needs no vendor reading (ruling R5); a failed check: no approval.
    - `RANGE OWNER <names>`: read `https://github.com/eve-cyno/plugins/compare/<A>...<B>`: **every change other than the
      `entries/<id>.json` files and `revoked.json`** (anything else in `entries/` too, such as a `.gitattributes`; workflows, tools,
@@ -581,7 +600,7 @@ below. O1 is the owner's alone.
    `check-workflows.mjs` fails (`WORKFLOWS FAIL`), and no run can be approved.
 6. **Vendor.** The vendored host is re-made from the current desktop `main` that holds the index scripts' new options, and
    `npm test` and `node tools/vendor-host.mjs --check --from <desktop checkout> --rev <that commit>` pass
-   in the checkout that holds the change (the coordinator's gate on its own change, not a reading; the check fails on a desktop
+   in the throwaway worktree that holds the change, never in `<checkout>` ("Roles") (the coordinator's gate on its own change, not a reading; the check fails on a desktop
    commit that is not on desktop `main`). The owner reads the new `vendor/` against the vendor check of step 0.2, run from the
    unmoved trusted worktree, in the order of step 0 (or of step 4 or 5 of "Before every index and mirror approval").
 7. **Free tier.** The R2 free-tier table (storage, Class A, Class B headroom) in the infra repository's hosting runbook holds the
@@ -607,8 +626,9 @@ closed for it. The next production publish then goes on from the trusted worktre
 of "Before every index and mirror approval", step 2: a newer upload), and only a later production run can be verified and move
 the trusted worktree.
 
-**The proof run after the one-approval change** (a coordinator step once that pull request has merged, the trusted worktree has
-moved to its merge commit and the token step is done): the coordinator dispatches `gh workflow run publish.yml --repo
+**The proof run after the one-approval change** (step 6 of the rollout in "What the owner still does", after steps 1 to 5 there:
+the pull request merged, the trusted worktree moved to its merge commit, the token step done and `check-envs.mjs` passed): the
+coordinator dispatches `gh workflow run publish.yml --repo
 eve-cyno/plugins --ref main -f target=test`, and the owner approves `mirror`. The coordinator then reads in the `upload` log the
 `SIGNED sign-test` line of `tools/publish/wait-sign.mjs` and the green `verify` job. This run proves, for "Measurements", that
 `upload` downloads the `signature` artifact of `sign-test`, a job outside its `needs`, and that the jobs list names each job's
@@ -706,8 +726,9 @@ eve-cyno/plugins --ref main -f target=test`, and the owner approves `mirror`. Th
       to `check.mjs review` unchanged). Its first output line is `TRUSTED HEAD <T>`, and `<T>` must be the trusted worktree's
       HEAD: the coordinator compares it with `git -C ../eve-cyno-plugins-trusted rev-parse HEAD` (all 40 hex digits) and, when they
       differ, treats the run as an `ERROR` whatever its last line says. The tool itself refuses (`ERROR`) a `--repo-dir` that is
-      its own checkout and a `<T>` that is not an ancestor of `main` in `<checkout>`, but a copy the pull request rewrote can print
-      anything, so this comparison is the guard. It never merges, pushes, fetches or comments. It allows a merge only when all of these
+      the trusted worktree itself and a `<T>` that is not an ancestor of `main` in `<checkout>`. The guard is running the trusted
+      worktree's path (`node ../eve-cyno-plugins-trusted/tools/auto-merge.mjs`, never `<checkout>`'s copy); the `TRUSTED HEAD`
+      comparison catches a run of another checkout or another commit. It never merges, pushes, fetches or comments. It allows a merge only when all of these
       hold: the pull request is open, into `main`, at head `<H>`, from `eve-cyno/plugins`, and its author is the required reviewer
       of environment `index` (the project account, compared in memory, never printed); `FETCH_HEAD` is `<H>` and `main` is
       `origin/main` (`<B>`); the scope is `ENTRIES-ONLY`, or `VENDOR-ONLY` on `<B>` itself with no desktop downgrade and a passing
@@ -772,7 +793,7 @@ eve-cyno/plugins --ref main -f target=test`, and the owner approves `mirror`. Th
    `<B>`; the live head verifies with the pinned keys and its `generated` is at or after the run started; the live catalog is the
    one `<B>`'s tree builds; `tools/publish/verify-live.mjs` exits 0 with the same `generated` (it reads every archive of the live
    catalog, at most 50 requests per 10 s); and the ledger's newest line is older. Its result:
-   - `VERIFIED run <id> commit <B> generated <iso> head-sha256 <hex>` (exit 0): it appended that line to the ledger and printed
+   - `VERIFIED run <id> commit <B> generated <iso> head-sha256 <hex>` (exit 0): it appended that line to the ledger, its words separated by TABs, and printed
      the move commands of "Roles" for `<B>` (with `npm ci --ignore-scripts` when `package-lock.json` changed), without running
      them. The coordinator moves the trusted worktree to `<B>` with them; `<B>` is the new `<A>`.
    - `FAIL: <reason>` or `ERROR: <reason>` (exit 1): the trusted worktree stays where it is and the ledger gets no line. The
@@ -958,7 +979,7 @@ As in the desktop repository's `docs/release-checklist.md`, "Key compromise and 
 index key, and a rotation is an app release that pins the new pair. In addition, for this repository: after
 `rotate.sh promote index ...` the new primary goes into the `index` environment of `eve-cyno/plugins` with the command of
 "Secrets and variables" (`--repo eve-cyno/plugins`), and the vendor pin moves to the desktop commit on desktop `main` with the new
-`.pub` files (`node tools/vendor-host.mjs --check` passes in the checkout of that change, a gate on it; the owner reads the change
+`.pub` files (`node tools/vendor-host.mjs --check` passes in the throwaway worktree of that change, a gate on it; the owner reads the change
 at the next approval, step 5 of "Before every index and mirror approval", step 4 for a first publish, with `vendor/` read against
 the vendor check of "Owner steps before the first production publish", step 0.2, from the unmoved trusted worktree). Both index
 keys lost is not fatal (checklist, "Keys lost, not leaked").
@@ -971,25 +992,41 @@ Everything else is the coordinator's, run with the trusted worktree's tools.
   - open `<A>`'s run page and the compare file list `<A>...<B>` from the approval message (step 5 of "Before every index and
     mirror approval", ruling R7);
   - approve `index` and `mirror` in one dialog on GitHub Mobile (step 7 there);
-  - read in full anything a `RANGE OWNER` line names.
+  - read in full anything a `RANGE OWNER` line names;
+  - read the entries a `NOTE third-party entries in range` line names, and every revocation in the range, in the run summary
+    and the pull request (step 5 there).
 - **Per third-party, tool or workflow pull request, revocation, or any other `OWNER MERGE`:** read it at the compare link of
   "Publishing" step 4a and say "merge" with the 40 hex digits of its head, or not.
 - **Per third-party WebAssembly version:** read R2 and R3 ("Publishing" step 4a).
 - **Per repair run:** check the candidates against the uptime Worker's Discord posts (step 6 of "Before every index and mirror
   approval", ruling R3).
-- **Once, after the plugins-flow pull request merges:** say "read in full <M>" for its merge commit `<M>`, and the token step
-  below.
 
-**The token step.** One message from the coordinator, in the format of the owner-secrets rules, sent only after that pull request
-has merged. No secret value is in it and none is typed anywhere:
+**Once: the rollout of the plugins flow**, in this order; no step starts before the one above it has ended:
 
-> Open https://github.com/settings/personal-access-tokens and open the agents' token for `eve-cyno`. Under Repository
-> permissions, set Actions to "Read and write", then Save. Then approve the change at
-> https://github.com/organizations/eve-cyno/settings/personal-access-token-requests. Copy nothing. Say gotowe.
+1. **Merge the plugins-flow pull request.** It changes tools and workflows, so `merge-scope` prints `SCOPE OWNER` ("Publishing",
+   step 4a): the owner reads every change at the compare link and says "merge" with the 40 hex digits of its head, or not. The
+   coordinator then merges, checks and pushes it ("Publishing", steps 1.5, 1.5a and 1.6). `<M>` is the merge commit.
+2. **The owner reads `<M>` in full**, in the order of step 0 of "Owner steps before the first production publish" with `<M>` as
+   `<Y>` (the compare view from the newest `read in full` commit, then the vendor check from the unmoved trusted worktree), and
+   says "read in full <M>" (all 40 hex) to the coordinator, which records it.
+3. **The coordinator moves the trusted worktree to `<M>`** with the commands of "Roles": `checkout -q --detach <M>`,
+   `(cd ../eve-cyno-plugins-trusted && npm ci --ignore-scripts)`, `rev-parse HEAD` (must print `<M>`), `status --porcelain` (must
+   print nothing), then `node ../eve-cyno-plugins-trusted/tools/check-workflows.mjs --dir ../eve-cyno-plugins-trusted`, which must
+   print `WORKFLOWS PASS`.
+4. **The token step.** One message from the coordinator, in the format of the owner-secrets rules. No secret value is in it and
+   none is typed anywhere:
 
-The change is permanent: Actions read and write stays on the token and is never toggled back. After "gotowe" the coordinator runs
-`node ../eve-cyno-plugins-trusted/tools/check-envs.mjs --rev <M> --repo-dir <checkout>` and records the dispatch probe's answer
-in "Measurements" ("The agents' token" has the probe table).
+   > Open https://github.com/settings/personal-access-tokens and open the agents' token for `eve-cyno`. Under Repository
+   > permissions, set Actions to "Read and write", then Save. Then approve the change at
+   > https://github.com/organizations/eve-cyno/settings/personal-access-token-requests. Copy nothing. Say gotowe.
+
+   The owner does it and says "gotowe". The change is permanent: Actions read and write stays on the token for good and is never
+   toggled back.
+5. **The coordinator checks the token:** `node ../eve-cyno-plugins-trusted/tools/check-envs.mjs --rev <M> --repo-dir <checkout>`,
+   from the trusted worktree's copy in a shell in `<checkout>`, must print `C-ENV1 PASS`; the coordinator records the dispatch
+   probe's answer in "Measurements" and the probe table of "The agents' token".
+6. **The `target: test` proof run** of "First test publish": the coordinator dispatches it and announces it; the owner approves
+   `mirror` after the steps of "Before every index and mirror approval".
 
 ## Change notes
 
