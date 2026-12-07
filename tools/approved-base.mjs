@@ -169,7 +169,7 @@ export async function reviewRun(run, id, opts) {
 const MAX_BUFFER = 256 * 1024 * 1024;
 
 /** Runs git in `dir` (replace refs off, no redirecting variables): { out: Buffer } or { why, status }. */
-function git(dir, args, env) {
+export function git(dir, args, env) {
   const r = spawnSync('git', gitArgs(dir, args), { env: gitEnv(env), maxBuffer: MAX_BUFFER, timeout: 120_000, windowsHide: true });
   if (r.error) return { why: `git could not run (${r.error.code ?? r.error.message})` };
   if (r.status !== 0) return { why: `git ${args[0] === '--literal-pathspecs' ? args[1] : args[0]} exited ${r.status ?? r.signal}`, status: r.status };
@@ -205,7 +205,7 @@ export function trustedHead(dir, env) {
 }
 
 /** Whether `rev` (40 hex) names itself as a commit in `dir`. */
-function isCommit(dir, rev, env) {
+export function isCommit(dir, rev, env) {
   const r = git(dir, ['rev-parse', '--verify', '--quiet', '--end-of-options', `${rev}^{commit}`], env);
   return !r.why && r.out.toString('utf8').trim() === rev;
 }

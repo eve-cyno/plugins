@@ -1,0 +1,254 @@
+// VR-*: tools/verify-run.mjs (plan T6, brief item 4): after a production run, the run, the live index and the trusted worktree's
+// next commit are checked, one line goes to the verified-run ledger (ruling R11) and the worktree-move commands are printed, never run.
+// GitHub is the stub gh (ghstub.mjs); the live index is a bucket file served over 127.0.0.1 (awsstub.mjs), signed with throwaway keys
+// made in this run; the repository, the trusted worktrees and the ledger are temp folders. No network but 127.0.0.1.
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { createRequire } from 'node:module';
+import { after, before, describe, test } from 'node:test';
+import { verifyRun } from '../verify-run.mjs';
+import { indexKeys, pacer, sha256 } from '../lib/indexbuild.mjs';
+import { throwawaySigner } from '../lib/throwaway.mjs';
+import { REVIEWER, envDoc, makeGhStub, stubEnv } from './ghstub.mjs';
+import { object, serveBucket, writeBucket } from './awsstub.mjs';
+import { ROOT, cacheArchive, cleanup, manifest, pluginEntry, pluginZip, run, sha, tempDir, themeEntry, themeZip, version, writeTree } from './trees.mjs';
+
+const require = createRequire(import.meta.url);
+const I = require(path.join(ROOT, 'vendor', 'eve-cyno-host', 'host', 'dist', 'market', 'indexformat.js'));
+const temps = [];
+const R = 'repos/eve-cyno/plugins';
+const IMMUTABLE = 'public, max-age=31536000, immutable';
+const NAMES_REVIEWER = new RegExp(`${REVIEWER.login}|${REVIEWER.id}`, 'i');
+const GIT_ENV = {
+  ...process.env, GIT_AUTHOR_NAME: 'test', GIT_AUTHOR_EMAIL: 'test@example.invalid', GIT_COMMITTER_NAME: 'test',
+  GIT_COMMITTER_EMAIL: 'test@example.invalid', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null',
+};
+const git = (dir, ...a) => {
+  const r = spawnSync('git', ['-C', dir, ...a], { encoding: 'utf8', env: GIT_ENV });
+  if (r.status !== 0) throw new Error(`git ${a.join(' ')}: ${r.stderr}`);
+  return r.stdout.trim();
+};
+
+const A100 = pluginZip(manifest({ version: '1.0.0' }));
+const A110 = pluginZip(manifest({ version: '1.1.0' }));
+const A120 = pluginZip(manifest({ version: '1.2.0' }));
+const DUSK = themeZip();
+const GONE = { id: 'dev.example.gone', versions: '*', reason: 'Withdrawn by its author.', date: '2026-01-01' };
+const V100 = version('1.0.0', A100), V110 = version('1.1.0', A110), V120 = version('1.2.0', A120);
+const VDUSK = version('2.0.0', DUSK, {}, 'theme');
+/** <T>, the trusted worktree's commit: one plugin version. */
+const T_TREE = { entries: [pluginEntry([V100])], revoked: [GONE], files: { 'package-lock.json': '{}\n' } };
+/** <B>, the run's commit: two versions and a theme added, and package-lock.json changed. */
+const B_TREE = { entries: [pluginEntry([V110, V100]), themeEntry([VDUSK])], revoked: [GONE], files: { 'package-lock.json': '{"lockfileVersion":3}\n' } };
+
+let W, P, server, current = null, signer, PUB, KEYS, BIN;
+let repo, TREV, BREV, SREV, trustedT, trustedS, trustedB;
+const live = {}; // name -> { objects, generated, headSha }
+
+async function publish(name, tree) {
+  const dir = path.join(W, `out-${name}`);
+  const r = await run('tools/build-index.mjs', ['build', '--prefix', P, '--tree', writeTree(path.join(W, `tree-${name}`), tree), '--out', dir, '--archive-cache', path.join(W, 'cache')]);
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  const head = fs.readFileSync(path.join(dir, 'index.json'));
+  const generated = JSON.parse(head).generated;
+  fs.writeFileSync(path.join(dir, 'index.json.minisig'), signer.sign(head, I.indexComment(generated)));
+  const objects = {};
+  const walk = (rel) => {
+    for (const e of fs.readdirSync(path.join(dir, rel), { withFileTypes: true })) {
+      const f = rel ? `${rel}/${e.name}` : e.name;
+      if (e.isDirectory()) walk(f);
+      else objects[`v1/${f}`] = object(fs.readFileSync(path.join(dir, f)), 'application/octet-stream', f.startsWith('index.json') ? 'no-cache' : IMMUTABLE);
+    }
+  };
+  walk('');
+  live[name] = { objects, generated, headSha: sha256(head) };
+}
+function serve(objects) {
+  current = path.join(tempDir('vr-bucket'), 'bucket.json');
+  writeBucket(current, { objects });
+}
+function trustedAt(rev) {
+  const dir = path.join(tempDir('vr-trusted'), 'trusted');
+  spawnSync('git', ['clone', '-q', repo, dir], { env: GIT_ENV });
+  git(dir, 'checkout', '-q', '--detach', rev);
+  return dir;
+}
+
+before(async () => {
+  W = tempDir('verify-run');
+  BIN = makeGhStub(temps);
+  for (const a of [A100, A110, A120, DUSK]) cacheArchive(path.join(W, 'cache'), a);
+  server = await serveBucket(() => current);
+  P = `http://127.0.0.1:${server.port}/v1/`;
+  signer = throwawaySigner();
+  PUB = path.join(W, 'index.pub');
+  fs.writeFileSync(PUB, signer.pubText);
+  KEYS = indexKeys([PUB]).keys;
+  assert.ok(KEYS);
+
+  repo = path.join(W, 'repo');
+  fs.mkdirSync(repo);
+  git(repo, 'init', '-q', '-b', 'main');
+  writeTree(repo, T_TREE);
+  git(repo, 'add', '.');
+  git(repo, 'commit', '-q', '-m', 'T');
+  TREV = git(repo, 'rev-parse', 'HEAD');
+  writeTree(repo, B_TREE);
+  git(repo, 'add', '.');
+  git(repo, 'commit', '-q', '-m', 'B');
+  BREV = git(repo, 'rev-parse', 'HEAD');
+  git(repo, 'checkout', '-q', '-b', 'side', TREV);
+  fs.writeFileSync(path.join(repo, 'side.txt'), 'side\n');
+  git(repo, 'add', '.');
+  git(repo, 'commit', '-q', '-m', 'S');
+  SREV = git(repo, 'rev-parse', 'HEAD');
+  git(repo, 'checkout', '-q', 'main');
+  trustedT = trustedAt(TREV);
+  trustedS = trustedAt(SREV);
+  trustedB = trustedAt(BREV);
+
+  await publish('B', B_TREE);
+  await publish('MISS', { ...B_TREE, entries: [pluginEntry([V100]), themeEntry([VDUSK])] });
+  await publish('EXTRA', { ...B_TREE, entries: [pluginEntry([V120, V110, V100]), themeEntry([VDUSK])] });
+  await publish('NOREV', { ...B_TREE, revoked: [] });
+});
+after(() => { server?.close(); cleanup(); for (const t of temps) fs.rmSync(t, { recursive: true, force: true }); });
+
+const RUN_ID = 4242;
+/** The run under review as GET .../actions/runs/<id> and the runs lists answer it. */
+const theRun = (o = {}) => ({
+  id: RUN_ID, name: 'publish', path: '.github/workflows/publish.yml', head_branch: 'main', head_sha: BREV, event: 'workflow_dispatch',
+  status: 'completed', conclusion: 'success', run_attempt: 1, created_at: '2026-12-07T10:00:00Z', run_started_at: '2020-01-01T00:00:00Z',
+  html_url: `https://github.com/eve-cyno/plugins/actions/runs/${RUN_ID}`,
+  head_repository: { id: 901, node_id: 'R_plugins', name: 'plugins', full_name: 'eve-cyno/plugins' }, ...o,
+});
+const approval = (envs) => ({
+  environments: envs.map((name, i) => ({ id: i + 1, node_id: `EN_${name}`, name })), state: 'approved', comment: '',
+  user: { login: REVIEWER.login, id: REVIEWER.id, type: 'User' },
+});
+const jobs = (runId, list) => [{ total_count: list.length, jobs: list.map(([name, conclusion, attempt = 1], i) => ({ id: runId * 10 + i, run_id: runId, name, status: 'completed', conclusion, run_attempt: attempt })) }];
+const GOOD_JOBS = [['build', 'success'], ['sign', 'success'], ['sign-test', 'skipped'], ['upload', 'success'], ['verify', 'success']];
+const JOBS = (id) => `GET ${R}/actions/runs/${id}/jobs?filter=all&per_page=100`;
+const page = (list) => [{ total_count: list.length, workflow_runs: list }];
+
+/** The routes of one case: the run under review, its approvals and jobs, and `newer` runs ({ run, jobs }) listed beside it. */
+function routes({ run = theRun(), approvals = [approval(['index']), approval(['mirror'])], jobList = GOOD_JOBS, newer = [] } = {}) {
+  const older = theRun({ id: 4100, head_sha: TREV, created_at: '2026-12-01T10:00:00Z' });
+  const all = [run, older, ...newer.map((n) => n.run)];
+  const r = {
+    [`GET ${R}/actions/runs/${run.id}`]: { stdout: run },
+    [`GET ${R}/environments/index`]: { stdout: envDoc('index') },
+    [`GET ${R}/environments/mirror`]: { stdout: envDoc('mirror') },
+    [`GET ${R}/actions/runs/${run.id}/approvals`]: { stdout: approvals },
+    [JOBS(run.id)]: { stdout: jobs(run.id, jobList) },
+    [`GET ${R}/actions/workflows/publish.yml/runs?per_page=100`]: { stdout: page(all.filter((x) => x.path.endsWith('publish.yml'))) },
+    [`GET ${R}/actions/workflows/resign.yml/runs?per_page=100`]: { stdout: page(all.filter((x) => x.path.endsWith('resign.yml'))) },
+  };
+  for (const n of newer) r[JOBS(n.run.id)] = { stdout: jobs(n.run.id, n.jobs) };
+  return r;
+}
+
+const ledgerLine = (generated, runId = 4100) => ['VERIFIED', 'run', runId, 'commit', TREV, 'generated', generated, 'head-sha256', 'e'.repeat(64)].join('\t');
+const oldLine = () => ledgerLine('2026-01-01T00:00:00.000Z');
+function ledgerWith(text) {
+  const f = path.join(tempDir('vr-ledger'), 'plugins-verified.tsv');
+  if (text !== null) fs.writeFileSync(f, text);
+  return f;
+}
+
+/** One verifyRun; every refusal leaves the ledger as it was. */
+async function verify({ spec = {}, objects = live.B.objects, trusted = trustedT, ledger = ledgerWith(`${oldLine()}\n`), first = false, keys = KEYS, now } = {}) {
+  serve(objects);
+  const before = fs.existsSync(ledger) ? fs.readFileSync(ledger, 'utf8') : null;
+  const { env, log } = stubEnv(BIN, routes(spec), temps);
+  const r = await verifyRun({ runId: spec.run?.id ?? RUN_ID, env, repoDir: repo, trustedDir: trusted, ledger, first, prefix: P, keys, now, pace: pacer(1000, 10) });
+  const text = r.lines.join('\n');
+  assert.doesNotMatch(text, NAMES_REVIEWER, "the reviewer's login and id are never printed");
+  if (r.code !== 0) assert.equal(fs.existsSync(ledger) ? fs.readFileSync(ledger, 'utf8') : null, before, 'a refusal writes no ledger line');
+  return { ...r, text, ledger, calls: log() };
+}
+const fails = (r, re) => {
+  assert.equal(r.code, 1, r.text);
+  assert.match(r.lines.at(-1), /^FAIL: /, r.text);
+  assert.match(r.lines.at(-1), re, r.text);
+  assert.doesNotMatch(r.text, /^VERIFIED /m);
+};
+const corrupt = (fn) => {
+  const o = structuredClone(live.B.objects);
+  const k = `v1/archives/${sha(A110)}.zip`;
+  assert.ok(o[k], 'the bucket holds the 1.1.0 archive');
+  o[k] = object(fn(A110), 'application/zip', IMMUTABLE);
+  return o;
+};
+
+describe('verify-run', () => {
+  test('VR-pass: one ledger line, the VERIFIED line, the move commands with <B>, npm ci for a changed lock; nothing run', async () => {
+    const at = server.requests.length;
+    const r = await verify();
+    assert.equal(r.code, 0, r.text);
+    const want = `VERIFIED run ${RUN_ID} commit ${BREV} generated ${live.B.generated} head-sha256 ${live.B.headSha}`;
+    assert.ok(r.lines.includes(want), r.text);
+    const lines = fs.readFileSync(r.ledger, 'utf8').split('\n');
+    assert.deepEqual(lines, [oldLine(), want.split(' ').join('\t'), ''], 'exactly one line appended, tab-separated');
+    assert.ok(r.lines.includes(`git -C ${trustedT} checkout -q --detach ${BREV}`), r.text);
+    assert.ok(r.lines.includes(`(cd ${trustedT} && npm ci --ignore-scripts)`), r.text);
+    assert.ok(r.lines.some((l) => l.startsWith(`git -C ${trustedT} rev-parse HEAD`) && l.includes(BREV)), r.text);
+    assert.ok(r.lines.includes(`git -C ${trustedT} status --porcelain`), r.text);
+    assert.equal(git(trustedT, 'rev-parse', 'HEAD'), TREV, 'the tool moves nothing');
+    const fetched = server.requests.slice(at).map((q) => q.url).filter((u) => u.includes('/archives/') && u.endsWith('.zip'));
+    assert.deepEqual(fetched.sort(), [`/v1/archives/${sha(A110)}.zip`, `/v1/archives/${sha(DUSK)}.zip`].sort(), 'the archives added in <T>...<B>, each once');
+    assert.ok(!r.calls.some((c) => c.some((a) => /artifacts/.test(a))), 'no run artifact is read');
+  });
+
+  test('VR-first: --first creates a missing ledger; at <T> = <B> no archive is fetched and no npm ci line', async () => {
+    const ledger = path.join(tempDir('vr-first'), 'state', 'eve-cyno', 'plugins-verified.tsv');
+    const at = server.requests.length;
+    const r = await verify({ ledger, first: true, trusted: trustedB });
+    assert.equal(r.code, 0, r.text);
+    assert.equal(fs.readFileSync(ledger, 'utf8').split('\n').filter(Boolean).length, 1);
+    assert.ok(!r.text.includes('npm ci'), r.text);
+    assert.ok(!server.requests.slice(at).some((q) => q.url.endsWith('.zip')), r.text);
+  });
+
+  test('VR-ledger: a missing ledger without --first, and --first with a ledger, are refused', async () => {
+    const missing = await verify({ ledger: ledgerWith(null) });
+    assert.equal(missing.code, 1);
+    assert.match(missing.lines.at(-1), /--first/);
+    const both = await verify({ first: true });
+    assert.equal(both.code, 1);
+    assert.match(both.lines.at(-1), /--first/);
+  });
+
+  test('VR-other-workflow: a run of another workflow', async () => fails(await verify({ spec: { run: theRun({ path: '.github/workflows/check.yml', name: 'check' }) } }), /publish\.yml or resign\.yml/));
+  test('VR-attempt-2: a re-run', async () => fails(await verify({ spec: { run: theRun({ run_attempt: 2 }) } }), /attempt 2/));
+  test('VR-no-approval: no approval of index by the reviewer', async () => fails(await verify({ spec: { approvals: [] } }), /no approval of index/));
+  test('VR-no-mirror-approval: index approved, mirror not', async () => fails(await verify({ spec: { approvals: [approval(['index'])] } }), /mirror/));
+  test('VR-upload-skipped: upload of attempt 1 skipped', async () => fails(await verify({ spec: { jobList: GOOD_JOBS.map(([n, c]) => [n, n === 'upload' ? 'skipped' : c]) } }), /upload concluded skipped/));
+  test('VR-newer-upload: a run created later has an upload that was not skipped', async () => {
+    const newer = { run: theRun({ id: 4300, path: '.github/workflows/resign.yml', name: 'resign', event: 'schedule', created_at: '2026-12-08T06:00:00Z' }), jobs: [['check', 'success'], ['sign', 'success'], ['upload', 'failure']] };
+    fails(await verify({ spec: { newer: [newer] } }), /run 4300/);
+  });
+  test('VR-newer-skipped: a later run whose upload was skipped is no refusal', async () => {
+    const newer = { run: theRun({ id: 4300, path: '.github/workflows/resign.yml', name: 'resign', event: 'schedule', created_at: '2026-12-08T06:00:00Z' }), jobs: [['check', 'success'], ['sign', 'skipped'], ['upload', 'skipped']] };
+    const r = await verify({ spec: { newer: [newer] } });
+    assert.equal(r.code, 0, r.text);
+  });
+  test('VR-bad-signature: the live head does not verify with the keys', async () => fails(await verify({ keys: indexKeys([(() => { const f = path.join(tempDir('vr-key'), 'o.pub'); fs.writeFileSync(f, throwawaySigner().pubText); return f; })()]).keys }), /does not verify/));
+  test('VR-before-start: generated before the run started', async () => fails(await verify({ spec: { run: theRun({ run_started_at: '2099-01-01T00:00:00Z' }) } }), /before the run started/));
+  test('VR-ahead: generated too far ahead of now', async () => fails(await verify({ now: () => Date.parse(live.B.generated) - 600_000 }), /ahead/));
+  test('VR-catalog-missing: the live catalog lacks a version of <B>', async () => fails(await verify({ objects: live.MISS.objects }), /versions differ/));
+  test('VR-catalog-extra: the live catalog has a version <B> lacks', async () => fails(await verify({ objects: live.EXTRA.objects }), /versions differ/));
+  test('VR-revocation-missing: a revocation of revoked.json is not live', async () => fails(await verify({ objects: live.NOREV.objects }), /revocation on main only/));
+  test('VR-archive-size: an added archive served shorter', async () => fails(await verify({ objects: corrupt((b) => b.subarray(0, b.length - 1)) }), /size or SHA-256/));
+  test('VR-archive-sha: an added archive served with another byte', async () => fails(await verify({ objects: corrupt((b) => Buffer.concat([b.subarray(0, b.length - 1), Buffer.from([b.at(-1) ^ 1])])) }), /size or SHA-256/));
+  test('VR-not-ancestor: the trusted HEAD is not an ancestor of <B>', async () => fails(await verify({ trusted: trustedS }), /not an ancestor/));
+  test('VR-replay: the ledger already holds a head as new as the live one', async () => fails(await verify({ ledger: ledgerWith(`${oldLine()}\n${ledgerLine(live.B.generated)}\n`) }), /replay/));
+
+  test('VR-usage: the CLI exits 2 on bad arguments', async () => {
+    assert.equal((await run('tools/verify-run.mjs', [])).code, 2);
+    assert.equal((await run('tools/verify-run.mjs', ['--run', 'x', '--repo-dir', W, '--ledger', path.join(W, 'l.tsv')])).code, 2);
+    assert.equal((await run('tools/verify-run.mjs', ['--run', '1', '--repo-dir', W, '--ledger', path.join(W, 'l.tsv'), '--prefix', P])).code, 2);
+  });
+});
