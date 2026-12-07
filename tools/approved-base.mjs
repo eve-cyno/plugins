@@ -14,7 +14,8 @@
 //   attempt 1 cannot be read from the list, or signed with no approval listed, and an approved run with no sign job, are ERRORs;
 // - the compare status of <A> to <B> (GET .../compare/<A>...<B>) and the compare view to read.
 // - from the command line, the trusted worktree is the checkout this tool runs from (its top level, read with git, clean in
-//   git status, untracked files included): <A> must be its HEAD <T>, else NO APPROVAL before the compare request (line
+//   git status, untracked files included, and no tracked file marked assume-unchanged or skip-worktree in git ls-files -v): <A>
+//   must be its HEAD <T>, else NO APPROVAL before the compare request (line
 //   A MATCHES TRUSTED HEAD when it is); a dirty or unreadable trusted worktree is an ERROR before any request; a FIRST PUBLISH prints
 //   TRUSTED HEAD <T> (that <T> is <X>, the newest commit read in full, stays the owner's check). The CI callers pass no trusted worktree.
 // The reviewer is the only required reviewer of environment index, read now from GitHub (tools/lib/reviewer.mjs); no login or id is
@@ -102,7 +103,13 @@ export function notOwnRun(run) {
   return notOwnEvent(run) || notOwnRepo(run);
 }
 
-const BY_HAND = "read every attempt on the run page; <A> must be the trusted worktree's commit (docs/RUNBOOK.md, a re-run)";
+// reviewRun is shared with the repair path (tools/lib/repairbase.mjs), where no trusted worktree check runs: the reading names both,
+// <A> as the trusted worktree's commit and, for a repair, the owner's Discord reading (ruling R3). Every message that ends with it
+// stays within oneLine's 300 characters, so the reading is never cut (the values it quotes are cut to SHOWN characters).
+const BY_HAND = "read every attempt on the run page; <A> must be the trusted worktree's commit; a repair reads its candidates against the "
+  + 'Discord head log (docs/RUNBOOK.md, a re-run)';
+const SHOWN = 20;
+const short = (v) => oneLine(v ?? 'none').slice(0, SHOWN);
 
 /**
  * A run's review state: { why } when it has no approval of environment index by the user `id` (the environment's reviewer), else
@@ -126,25 +133,25 @@ export async function reviewRun(run, id, opts) {
   const NO_APPROVAL = { why: "no approval of index by the environment's reviewer" };
   if (!approved && run.run_attempt === 1) return NO_APPROVAL;
   const attempt = run.run_attempt;
-  if (!Number.isSafeInteger(attempt) || attempt < 1) throw { error: `${label(run)} names no valid run_attempt (${oneLine(attempt ?? 'none')}): ${BY_HAND}` };
+  if (!Number.isSafeInteger(attempt) || attempt < 1) throw { error: `${label(run)} names no valid run_attempt (${short(attempt)}): ${BY_HAND}` };
   const all = await getAll(`${R}/actions/runs/${run.id}/jobs?filter=all&per_page=100`, 'jobs', opts);
   if (all.error) throw all;
   for (const j of all.items) {
     const n = isObj(j) ? j.run_attempt : undefined;
-    if (!Number.isSafeInteger(n) || n < 1 || n > attempt) throw { error: `${label(run)}: a job names attempt ${oneLine(n ?? 'none')}, not one from 1 to ${attempt}: ${BY_HAND}` };
+    if (!Number.isSafeInteger(n) || n < 1 || n > attempt) throw { error: `${label(run)}: a job names attempt ${short(n)}, not one from 1 to ${attempt}: ${BY_HAND}` };
   }
   if (attempt > 1 && !all.items.some((j) => j.run_attempt === 1)) {
-    throw { error: `${label(run)} is attempt ${attempt} of that run, and its jobs list holds no job of attempt 1, so what attempt 1 signed or uploaded cannot be read here: ${BY_HAND}` };
+    throw { error: `${label(run)} is attempt ${attempt}, and its jobs list holds no job of attempt 1: ${BY_HAND}` };
   }
   const late = all.items.find((j) => j.run_attempt > 1 && (j.name === 'sign' || j.name === 'upload') && j.conclusion === 'success');
   if (late) {
-    throw { error: `${label(run)}: job ${oneLine(late.name)} of attempt ${late.run_attempt} concluded success, though every job refuses any attempt but the first: ${BY_HAND}` };
+    throw { error: `${label(run)}: job ${late.name} of attempt ${late.run_attempt} concluded success: ${BY_HAND}` };
   }
   const first = all.items.filter((j) => j.run_attempt === 1);
   if (!approved) {
     if (first.some((j) => j.name === 'sign' && j.conclusion === 'success')) {
-      // Job sign asks for that approval, so the list may show the latest attempt's approvals only (oneLine keeps 300 characters).
-      throw { error: `${label(run)} lists no approval of index by the environment's reviewer, yet job sign of attempt 1 concluded success: ${BY_HAND}` };
+      // Job sign asks for that approval, so the list may show the latest attempt's approvals only.
+      throw { error: `${label(run)} lists no index approval by the reviewer, yet attempt 1 signed: ${BY_HAND}` };
     }
     return NO_APPROVAL;
   }
@@ -154,7 +161,7 @@ export async function reviewRun(run, id, opts) {
     return js[0].conclusion === 'success' ? '' : `job ${name} concluded ${oneLine(js[0].conclusion ?? 'nothing yet')}`;
   };
   if (!first.some((j) => j.name === 'sign')) {
-    throw { error: `${label(run)}: approved, 0 jobs named sign in attempt 1 (job sign is what asks for the index approval): ${BY_HAND}` };
+    throw { error: `${label(run)}: approved, 0 jobs named sign in attempt 1: ${BY_HAND}` };
   }
   return { why: '', sign: job('sign'), upload: job('upload') };
 }
@@ -171,7 +178,9 @@ function git(dir, args, env) {
 
 /**
  * The HEAD commit of the trusted worktree `dir`: { head } when `dir` is the top level of a git checkout (both resolved), HEAD names a
- * commit and git status lists nothing (untracked files and submodules included; ignored files are not listed), else { why }.
+ * commit, git status lists nothing (untracked files and submodules included; ignored files are not listed) and no tracked file is
+ * marked assume-unchanged or skip-worktree (git status does not look at those files: git ls-files -v tags them lowercase or S),
+ * else { why }.
  */
 export function trustedHead(dir, env) {
   let real;
@@ -184,6 +193,10 @@ export function trustedHead(dir, env) {
   const head = git(real, ['rev-parse', '--verify', '--quiet', '--end-of-options', 'HEAD^{commit}'], env);
   const h = head.why ? '' : head.out.toString('utf8').trim();
   if (!SHA_RE.test(h)) return { why: 'has no HEAD commit' };
+  const ls = git(real, ['ls-files', '-v', '-z'], env);
+  if (ls.why) return { why: `git ls-files failed (${ls.why})` };
+  const hidden = ls.out.toString('utf8').split('\0').filter((e) => /^([a-z]|S) /.test(e)).length;
+  if (hidden > 0) return { why: `is not clean (${hidden} tracked file${hidden === 1 ? '' : 's'} marked assume-unchanged or skip-worktree)` };
   const st = git(real, ['--no-optional-locks', 'status', '--porcelain', '-z', '--untracked-files=all', '--ignore-submodules=none'], env);
   if (st.why) return { why: `git status failed (${st.why})` };
   const listed = st.out.toString('utf8').split('\0').filter(Boolean).length;
@@ -369,7 +382,8 @@ export async function approvedBase({ runId, env, repoDir = null, trustedDir = nu
     if (T !== null) lines.push(`TRUSTED HEAD ${T}`);
     return done(3, "FIRST PUBLISH: no other run of publish.yml or resign.yml has an approval of index by the environment's reviewer and "
       + 'a successful sign job. Treat <B> as a first publish only while the trusted worktree\'s commit is <X>, the newest commit you read '
-      + 'in full, and no index head was ever published; otherwise this is NO APPROVAL (runs or approvals may have been deleted).');
+      + 'in full, and no index head was ever published (the verified-run ledger of ruling R11, '
+      + '~/.local/state/eve-cyno/plugins-verified.tsv, has no line); otherwise this is NO APPROVAL (runs or approvals may have been deleted).');
   } catch (e) {
     return done(1, `ERROR: ${oneLine(e && e.error ? e.error : e)}`);
   }

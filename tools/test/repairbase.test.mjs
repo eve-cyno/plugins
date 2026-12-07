@@ -197,7 +197,7 @@ describe('recovery R2: the candidates and the base', () => {
     hidden.run.run_attempt = 2;
     const h = await collect([hidden, H(), A()]);
     assert.equal(h.ok, false, h.text);
-    assert.match(h.why, /^ERROR: run 298 \(publish\.yml, created [^)]*\) lists no approval of index by the environment's reviewer, yet job sign of attempt 1 concluded success/);
+    assert.match(h.why, /^ERROR: run 298 \(publish\.yml, created [^)]*\) lists no index approval by the reviewer, yet attempt 1 signed: .*a repair reads its candidates against the Discord head log \(docs\/RUNBOOK\.md, a re-run\)$/);
     assert.deepEqual(h.zipCalls, [], 'nothing is downloaded');
     const unreadable = runOf(297, 'publish.yml', 0.3, ix, { later: [['sign', 'success', 2]] });
     unreadable.run.run_attempt = 2;

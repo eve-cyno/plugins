@@ -10,7 +10,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { after, describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { approvedBase } from '../approved-base.mjs';
+import { approvedBase, reviewRun } from '../approved-base.mjs';
 import { REVIEWER as WHO, envDoc, makeGhStub, stubEnv, userReviewer } from './ghstub.mjs';
 
 const temps = [];
@@ -25,6 +25,17 @@ const A = sha('a');
 const NAMES_REVIEWER = new RegExp(`${WHO.login}|${WHO.id}`, 'i');
 /** The owner is never sent to Discord by this tool (ruling R3: Discord stays only for repair runs, read by the runbook). */
 const NAMES_DISCORD = /discord/i;
+/**
+ * The by-hand reading of reviewRun's ERRORs. reviewRun is shared with the repair path (tools/lib/repairbase.mjs), where no trusted
+ * worktree check runs, so the text carries both readings: <A> is the trusted worktree's commit, and a repair keeps the owner's Discord
+ * reading (ruling R3).
+ */
+const BY_HAND = "read every attempt on the run page; <A> must be the trusted worktree's commit; a repair reads its candidates against the "
+  + 'Discord head log (docs/RUNBOOK.md, a re-run)';
+const REPAIR_READING = 'a repair reads its candidates against the Discord head log';
+/** No line names Discord outside the repair reading of BY_HAND (the only text the repair path shares). */
+const noDiscord = (text) => assert.doesNotMatch(text.replaceAll(REPAIR_READING, ''), NAMES_DISCORD, 'no non-repair output names Discord');
+const BY_HAND_RE = new RegExp(`: ${BY_HAND.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'm');
 
 const GIT_ENV = {
   ...process.env, GIT_AUTHOR_NAME: 'test', GIT_AUTHOR_EMAIL: 'test@example.invalid', GIT_COMMITTER_NAME: 'test',
@@ -120,7 +131,7 @@ async function call(spec, { runId = 300 } = {}) {
   const r = await approvedBase({ runId, env });
   const text = r.lines.join('\n');
   assert.doesNotMatch(text, NAMES_REVIEWER, 'the reviewer\'s login and id are never printed');
-  assert.doesNotMatch(text, NAMES_DISCORD, 'no output line names Discord');
+  noDiscord(text);
   return { ...r, text, calls: log() };
 }
 /** The case finds <A> = GOOD's commit after skipping `skipped` with a line matching `why`. */
@@ -159,6 +170,7 @@ describe('approved-base: <A> skips every run that is not an approved, signed and
       const r = await call({ under: UNDER, others: [{ run: { ...run(259, 'publish.yml', sha('c'), '2026-12-05T10:00:00Z'), run_attempt: attempt }, approvals: [approval(REVIEWER, ['index'])], jobs: jobs(259, list) }, GOOD] });
       assert.equal(r.code, 1, r.text);
       assert.match(r.text, /^ERROR: run 259 \(publish\.yml, created [^)]*\): approved, 0 jobs named sign in attempt 1/m);
+      assert.match(r.text, BY_HAND_RE, 'the by-hand reading in full');
       assert.doesNotMatch(r.text, /^A /m, 'no older run becomes <A> past it');
     }
   });
@@ -269,7 +281,9 @@ describe('approved-base: direction and failures', () => {
     const r = await call({ under: UNDER, others: [{ run: run(251, 'publish.yml', sha('c'), '2026-12-05T10:00:00Z'), approvals: [approval(REVIEWER, ['mirror'])], jobs: jobs(251, [['sign-test', 'success'], ['upload', 'success']]) }] });
     assert.equal(r.code, 3, r.text);
     assert.match(r.text, /^FIRST PUBLISH: /m);
-    assert.match(r.text, /only while the trusted worktree's commit is <X>, the newest commit you read in full, and no index head was ever published/);
+    assert.match(r.text, /only while the trusted worktree's commit is <X>, the newest commit you read in full, and no index head was ever published /);
+    assert.match(r.text, /no index head was ever published \(the verified-run ledger of ruling R11, ~\/\.local\/state\/eve-cyno\/plugins-verified\.tsv, has no line\)/,
+      'FIRST PUBLISH names the record it relies on');
   });
   test('AB-first-publish-signed: a run with an approved index and a successful sign but no successful upload means no first publish', async () => {
     // Its signed head may have gone live (it is a recovery R2 candidate), so a missing live head after it is a deleted head.
@@ -309,8 +323,8 @@ describe('approved-base: direction and failures', () => {
     for (const [approvals, others] of [[[], [GOOD]], [[approval(REVIEWER, ['mirror'])], [GOOD]], [[approval(777, ['index'])], [GOOD]], [[], []]]) {
       const r = await call({ under: UNDER, others: [rerun(2, approvals, signed), ...others] });
       assert.equal(r.code, 1, r.text);
-      assert.match(r.text, /^ERROR: run 254 \(publish\.yml, created [^)]*\) lists no approval of index by the environment's reviewer, yet job sign of attempt 1 concluded success/m);
-      assert.match(r.text, /read every attempt on the run page; <A> must be the trusted worktree's commit \(docs\/RUNBOOK\.md, a re-run\)/);
+      assert.match(r.text, /^ERROR: run 254 \(publish\.yml, created [^)]*\) lists no index approval by the reviewer, yet attempt 1 signed/m);
+      assert.match(r.text, BY_HAND_RE, 'the by-hand reading in full');
       assert.doesNotMatch(r.text, /^(A |FIRST PUBLISH)/m, 'neither an older <A> nor a first publish past it');
     }
     const unknown = await call({ under: UNDER, others: [rerun(undefined, [], []), GOOD] });
@@ -335,17 +349,36 @@ describe('approved-base: direction and failures', () => {
     const cases = [
       [rerun(undefined, BOTH, [['sign', 'success'], ['upload', 'success']]), /names no valid run_attempt \(none\)/],
       [rerun(0, BOTH, [['sign', 'success'], ['upload', 'success']]), /names no valid run_attempt \(0\)/],
-      [rerun(2, BOTH, LATER(2)), /is attempt 2 of that run, and its jobs list holds no job of attempt 1/],
+      [rerun(2, BOTH, LATER(2)), /is attempt 2, and its jobs list holds no job of attempt 1/],
       [rerun(2, BOTH, [['build', 'success'], ['sign', 'success'], ['upload', 'success', 3], ...LATER(2)]), /a job names attempt 3, not one from 1 to 2/],
       [{ ...rerun(2, BOTH, []), jobs: [{ total_count: 1, jobs: [{ id: 1, name: 'sign', conclusion: 'success' }] }] }, /a job names attempt none, not one from 1 to 2/],
       [rerun(2, BOTH, [['build', 'success'], ['sign', 'failure'], ['upload', 'skipped'], ['sign', 'success', 2], ['upload', 'skipped', 2]]), /job sign of attempt 2 concluded success/],
       [rerun(2, BOTH, [['build', 'success'], ['sign', 'success'], ['upload', 'failure'], ['upload', 'success', 2]]), /job upload of attempt 2 concluded success/],
     ];
+    const all = (id, wf) => {
+      const r = (a, ap, list) => ({ run: { ...run(id, wf, sha('c'), '2026-12-05T10:00:00Z'), run_attempt: a }, approvals: ap, jobs: jobs(id, list) });
+      const long = 'x'.repeat(400);
+      return [
+        r(long, BOTH, [['sign', 'success']]), r(2, BOTH, [['sign', 'success', long]]), r(2, BOTH, LATER(2)),
+        r(2, BOTH, [['sign', 'success'], ['upload', 'failure'], ['upload', 'success', 2]]), r(2, [], [['sign', 'success'], ...LATER(2)]),
+        r(1, BOTH, [['build', 'success']]),
+      ];
+    };
+    // oneLine keeps 300 characters: every by-hand ERROR keeps the whole reading, in this tool's output and for the repair path
+    // (repairbase prints `ERROR: ${oneLine(e.error)}` of what reviewRun throws), with a long run id and the longer workflow name.
+    for (const x of all(99999999999, 'resign.yml')) {
+      const r = await call({ under: UNDER, others: [x, GOOD] });
+      assert.equal(r.code, 1, r.text);
+      assert.match(r.text, BY_HAND_RE, `full reading in the output\n${r.text}`);
+      const { env } = stubEnv(BIN, routes({ under: UNDER, others: [x] }), temps);
+      const e = await reviewRun(x.run, REVIEWER, { env }).then(() => assert.fail('no ERROR'), (err) => err);
+      assert.ok(e.error.length <= 300 && e.error.endsWith(`: ${BY_HAND}`), `repair path keeps the full reading: ${e.error}`);
+    }
     for (const [x, re] of cases) {
       const r = await call({ under: UNDER, others: [x, GOOD] });
       assert.equal(r.code, 1, r.text);
       assert.match(r.text, new RegExp(`^ERROR: run 254 \\(publish\\.yml, created [^)]*\\)[: ].*${re.source}`, 'm'));
-      assert.match(r.text, /read every attempt on the run page; <A> must be the trusted worktree's commit \(docs\/RUNBOOK\.md, a re-run\)/);
+      assert.match(r.text, BY_HAND_RE, 'the by-hand reading in full');
       assert.doesNotMatch(r.text, /^A /m, 'no older run becomes <A> past it');
     }
   });
@@ -464,7 +497,7 @@ describe('approved-base: the RANGE line of <A>...<B>', () => {
     const r = await approvedBase({ runId: 300, env, repoDir: dir });
     const text = r.lines.join('\n');
     assert.doesNotMatch(text, NAMES_REVIEWER, 'the reviewer\'s login and id are never printed');
-    assert.doesNotMatch(text, NAMES_DISCORD, 'no output line names Discord');
+    noDiscord(text);
     return { ...r, text };
   }
   const READ_LINE = /^Read every change other than the entries\/<id>\.json files and revoked\.json/m;
@@ -625,7 +658,7 @@ describe('approved-base: <A> against the trusted worktree HEAD', () => {
     const r = await approvedBase({ runId: 300, env, trustedDir });
     const text = r.lines.join('\n');
     assert.doesNotMatch(text, NAMES_REVIEWER, 'the reviewer\'s login and id are never printed');
-    assert.doesNotMatch(text, NAMES_DISCORD, 'no output line names Discord');
+    noDiscord(text);
     return { ...r, text, calls: log() };
   }
   const at = (head) => ({ ...GOOD, run: { ...GOOD.run, head_sha: head } });
@@ -665,6 +698,19 @@ describe('approved-base: <A> against the trusted worktree HEAD', () => {
       assert.deepEqual(r.calls, [], `${why}: no request`);
     }
   });
+  // git status is blind to a tracked file whose index entry says assume-unchanged or skip-worktree: git ls-files -v shows them.
+  for (const [bit, flag] of [['assume-unchanged', '--assume-unchanged'], ['skip-worktree', '--skip-worktree']]) {
+    test(`AB-trusted-${bit}: a tracked file edited under ${bit} is an ERROR, before any request`, async () => {
+      const t = repo();
+      git(t.dir, 'update-index', flag, 'README.md');
+      fs.writeFileSync(path.join(t.dir, 'README.md'), 'changed\n');
+      assert.equal(git(t.dir, 'status', '--porcelain'), '', 'git status alone sees nothing');
+      const r = await tcall({ under: UNDER, others: [at(t.head)] }, t.dir);
+      assert.equal(r.code, 1, r.text);
+      assert.match(r.lines[r.lines.length - 1], /^ERROR: trusted worktree .*1 tracked file marked assume-unchanged or skip-worktree/, r.text);
+      assert.deepEqual(r.calls, [], 'no request');
+    });
+  }
   test('AB-trusted-not-toplevel: a subfolder of a repository, a folder outside any repository, or a repository with no commit is an ERROR', async () => {
     const t = repo({ 'README.md': 'x\n', 'sub/f.txt': 'y\n' });
     const empty = tempDir('ab-empty-');
