@@ -16,17 +16,24 @@
 //     version's; the app's zip reader accepts the archive;
 //   - R2: every *.wasm of the archive has a regular file of the same relative name in <dir> with the same SHA-256; a rebuilt *.wasm
 //     the archive lacks, an archive *.wasm not rebuilt, a symlink or other non-regular file in <dir>, WebAssembly bytes (`\0asm`) in
-//     an archive file not named *.wasm, and an archive with no *.wasm are FAIL;
+//     an archive file not named *.wasm, and an archive with no *.wasm are FAIL; so is a built folder that holds a plugin.json (an
+//     unpacked plugin, not a rebuild) or that is, contains or lies in the archive's folder;
 //   - R3, over the archive's pages and Workers (.js .mjs .cjs .html .htm .xhtml .svg): every `WebAssembly.<loader>(` call site
 //     (compile, compileStreaming, instantiate, instantiateStreaming, new Module, new Instance) is listed with file:line, and its first
 //     argument must resolve to a *.wasm file of the archive: `fetch(<relative literal>)`, `fetch(new URL(<literal>,
-//     import.meta.url))`, `(await <that>).arrayBuffer()`, an identifier bound once (const/let/var, never reassigned) to one of those
-//     or to a Module from another checked call site, or an `import <x> from '<relative>.wasm'`. A plain relative fetch in a script
-//     must resolve from the script's folder and from every page's folder alike. No call site at all is FAIL;
+//     import.meta.url))`, `(await <that>).arrayBuffer()`, an identifier declared once (const/let/var, its initializer read whole
+//     across lines) to one of those or to a Module from another checked call site, or an `import <x> from '<relative>.wasm'`; the
+//     name may appear nowhere else but in loader arguments (no parameter, loop, catch or destructuring may rebind it). A plain
+//     relative fetch resolves from every base the script may run under: a page's own folder; for a Worker script (one that uses
+//     importScripts or sets self.onmessage, or the literal target of `new Worker`) and what it imports, the Worker's folder; for any
+//     other script, its folder and every page's folder. It must name a *.wasm of the archive from every base. No call site is FAIL;
 //   - FAIL anywhere in those files: `eval`, the Function constructor, WebAssembly used other than through a member name (alias,
 //     destructuring, computed member), a loader named but not called, a `WebAssembly` name built from strings, computed access on a
-//     global object, names written with \u or \x escapes or HTML character references, a <base> element, and code loaded from
-//     outside the archive (importScripts, import, <script src>, Worker with a non-relative or non-literal URL);
+//     global object, names written with \u or \x escapes or HTML character references, a <base> element, a code file in UTF-16 or
+//     with a NUL byte (the scan reads bytes), and code loaded from outside the archive: an importScripts, import, <script src> or
+//     Worker target that is not a literal naming a code file of the archive (an import may also name a *.wasm of it). A Worker from
+//     a non-literal URL is listed as a note, not a FAIL: the plugin CSP (eve-cyno-desktop host/src/plugincsp.ts) sets no worker-src,
+//     so Workers fall back to script-src 'self', which admits only the plugin's own archive files, and every one of those is scanned;
 //   - FAIL in every archive file but *.wasm: the wasm magic number in base64 (any alignment), as a byte list (decimal or hex), or as
 //     an escaped string.
 // Output: markdown; its last line is `WASM-CHECK PASS <id>@<version> sha256 <archive sha>` (exit 0) or `WASM-CHECK FAIL
@@ -35,7 +42,8 @@
 // What it does not prove: that <dir> was built from the named source at the right commit with the README's command (the coordinator
 // does that build); that the source is what the plugin should do; anything the WebAssembly itself does (Go syscall/js and similar glue
 // reach JavaScript by reflection, which no scan of JavaScript text sees); obfuscated loads (String.fromCharCode, Function via
-// `.constructor`, destructuring rebinding) that evade a text scan. R3 is a heuristic over text, not a parse.
+// `.constructor`, destructuring rebinding) that evade a text scan; the wasm magic number written as a hex string, and WebAssembly
+// inside an inner zip or other compressed file of the archive. R3 is a heuristic over text, not a parse.
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -102,6 +110,49 @@ function topLevel(s, stops) {
   return parts;
 }
 
+/** Skips a comment at `i` (`//` to the line end, or `/* ... *\/`); returns the index after it, or `i` when there is none. */
+function skipComment(s, i) {
+  if (s[i] !== '/') return i;
+  if (s[i + 1] === '/') { const e = s.indexOf('\n', i); return e === -1 ? s.length : e; }
+  if (s[i + 1] === '*') { const e = s.indexOf('*/', i + 2); return e === -1 ? s.length : e + 2; }
+  return i;
+}
+
+/**
+ * The initializer that starts at `from`, read to the end of its statement: a top-level `;` or `,`, a closing bracket of an enclosing
+ * construct, or a top-level line end that the next line does not continue (no-semicolon style). A line continues the expression when
+ * it ends with an operator or the next line starts with one (`.`, `?.`, `||`, `(`, ...), as JavaScript's semicolon insertion reads it.
+ * Comments are dropped. Returns the initializer text, or null when it is longer than this scan follows.
+ */
+function initializer(s, from) {
+  let out = '', depth = 0;
+  const limit = Math.min(s.length, from + 4000);
+  for (let i = from; i < limit; i++) {
+    const c = s[i];
+    const k = skipComment(s, i);
+    if (k !== i) { out += ' '; i = k - 1; continue; }
+    if (c === "'" || c === '"' || c === '`') {
+      const st = i;
+      for (i++; i < s.length && s[i] !== c; i++) if (s[i] === '\\') i++;
+      out += s.slice(st, i + 1);
+      continue;
+    }
+    if (c === '(' || c === '[' || c === '{') depth++;
+    else if (c === ')' || c === ']' || c === '}') { if (depth === 0) return out; depth--; }
+    else if (depth === 0 && (c === ';' || c === ',')) return out;
+    else if (depth === 0 && c === '\n') {
+      const prev = out.trimEnd().at(-1) ?? '';
+      let j = i + 1;
+      for (;;) { while (j < s.length && /\s/.test(s[j])) j++; const k2 = skipComment(s, j); if (k2 === j) break; j = k2; }
+      const next = s.slice(j, j + 12);
+      const continues = prev === '' || /[=+\-*/%&|^<>?:,.!~([{]/.test(prev) || /^[.?|&+\-*/%,([=<>^`:]/.test(next) || /^(?:in|instanceof)(?![\w$])/.test(next);
+      if (!continues) return out;
+    }
+    out += c;
+  }
+  return limit === s.length ? out : null;
+}
+
 /** Strips leading `await` and parentheses that wrap the whole expression. */
 function bare(expr) {
   let e = expr.trim();
@@ -163,6 +214,7 @@ function resolveArg(expr, ctx, depth = 0) {
   const f = /^fetch\s*\(([\s\S]*)\)$/.exec(e);
   if (f && argsFrom(e, e.indexOf('(') + 1) === f[1]) {
     const parts = topLevel(f[1], ',');
+    if (parts.length === 2 && parts[1].trim() === '') parts.pop(); // a trailing comma
     if (parts.length !== 1) return { ok: false, why: 'a fetch with options' };
     return resolveUrl(parts[0], ctx);
   }
@@ -174,23 +226,91 @@ function resolveArg(expr, ctx, depth = 0) {
   return { ok: false, why: 'an argument that does not resolve to a file of the archive' };
 }
 
-/** An identifier bound exactly once and never reassigned. */
+/**
+ * An identifier bound exactly once and never reassigned. Fail closed: besides its one declaration (`const|let|var <name> =` or
+ * `import <name> from`), the name may appear only inside the first argument of a WebAssembly loader call; any other appearance (a
+ * parameter, a `for`, `catch` or destructuring binding, an assignment, a use elsewhere, even in a comment) is a FAIL.
+ */
 function resolveName(name, ctx, depth) {
   const n = escRe(name);
-  const decl = [...ctx.text.matchAll(new RegExp(`(?<![\\w$.])(?:const|let|var)\\s+${n}\\s*=(?![=>])`, 'g'))];
-  const imp = [...ctx.text.matchAll(new RegExp(`(?<![\\w$.])import\\s+${n}\\s+from\\s*(['"])([^'"]*)\\1`, 'g'))];
-  const assign = [...ctx.text.matchAll(new RegExp(`(?<![\\w$.])${n}\\s*(?:\\*\\*|<<|>>>?|&&|\\|\\||\\?\\?|[-+*/%&|^])?=(?![=>])`, 'g'))];
-  const incdec = new RegExp(`(?:\\+\\+|--)\\s*${n}(?![\\w$])|(?<![\\w$.])${n}\\s*(?:\\+\\+|--)`).test(ctx.text);
-  if (decl.length + imp.length !== 1 || assign.length !== decl.length || incdec) {
-    return { ok: false, why: `${nameOf(name)} is not bound exactly once` };
+  const notBound = { ok: false, why: `${nameOf(name)} is not bound exactly once or is used other than as a loader argument` };
+  const decl = [...ctx.text.matchAll(new RegExp(`(?<![\\w$.])(?:const|let|var)\\s+(${n})\\s*=(?![=>])`, 'gd'))];
+  const imp = [...ctx.text.matchAll(new RegExp(`(?<![\\w$.])import\\s+(${n})\\s+from\\s*(['"])([^'"]*)\\2`, 'gd'))];
+  if (decl.length + imp.length !== 1) return notBound;
+  const at = (decl[0] ?? imp[0]).indices[1][0];
+  for (const m of ctx.text.matchAll(new RegExp(`(?<![\\w$.])${n}(?![\\w$])`, 'g'))) {
+    if (m.index === at) continue;
+    if (!ctx.argSpans.some(([s, e]) => m.index >= s && m.index < e)) return notBound;
   }
   if (imp.length === 1) {
-    const p = relPath(ctx.dir, imp[0][2]);
+    const p = relPath(ctx.dir, imp[0][3]);
     return p !== null && ctx.wasm.has(p) ? { ok: true, target: p } : { ok: false, why: `${nameOf(name)} is imported from something other than a .wasm of the archive` };
   }
-  const from = decl[0].index + decl[0][0].length;
-  const init = topLevel(ctx.text.slice(from, from + 4000), ';,\n')[0];
+  const init = initializer(ctx.text, decl[0].index + decl[0][0].length);
+  if (init === null) return { ok: false, why: `the initializer of ${nameOf(name)} is longer than this scan follows` };
   return resolveArg(init, ctx, depth + 1);
+}
+
+/** Every `WebAssembly.<loader>(` call: {i, prop, open (index after the parenthesis), args (text or null)}. */
+function loaderCalls(text) {
+  const out = [];
+  for (const m of text.matchAll(/(?<![\w$])WebAssembly\s*\.\s*([A-Za-z_$][\w$]*)\s*\(/g)) {
+    if (!LOADERS.has(m[1]) && !CONSTRUCTORS.has(m[1])) continue;
+    const open = m.index + m[0].length;
+    out.push({ i: m.index, prop: m[1], open, args: argsFrom(text, open) });
+  }
+  return out;
+}
+
+/** The archive paths a literal names from every base, or null when it is not a literal or leaves the archive from any base. */
+function fromBases(bases, expr) {
+  const l = literal(expr);
+  if (l === null) return null;
+  const out = [];
+  for (const b of bases) { const p = relPath(b, l); if (p === null) return null; out.push(p); }
+  return [...new Set(out)];
+}
+
+/**
+ * The code a file loads, resolved: importScripts and plain Worker URLs from every base in `bases` (a classic script resolves them
+ * against its page or Worker), imports and `new URL(<literal>, import.meta.url)` from the file's own folder, <script src> from the
+ * page's folder. `workerSignal`: the file uses importScripts or sets self.onmessage, so it runs as a Worker.
+ */
+function refsOf(name, text, dir, bases) {
+  const r = { importScripts: [], dynImports: [], staticImports: [], workers: [], scripts: [], workerSignal: false };
+  for (const m of text.matchAll(/(?<![\w$.])importScripts\s*\(/g)) {
+    const a = argsFrom(text, m.index + m[0].length);
+    const parts = a === null || a.trim() === '' ? null : topLevel(a, ',').map((x) => fromBases(bases, x));
+    r.importScripts.push({ i: m.index, args: a === null || a.trim() === '' ? null : topLevel(a, ','),
+      targets: parts === null || parts.includes(null) ? null : parts.flat() });
+  }
+  for (const m of text.matchAll(/(?<![\w$.])import\s*\(/g)) {
+    const a = argsFrom(text, m.index + m[0].length);
+    r.dynImports.push({ i: m.index, target: a === null ? null : relPath(dir, literal(topLevel(a, ',')[0])) });
+  }
+  for (const m of text.matchAll(/(?<![\w$.])(?:import|export)\b[^;'"`()]*?\bfrom\s*(['"])([^'"]*)\1|(?<![\w$.])import\s*(['"])([^'"]*)\3/g)) {
+    r.staticImports.push({ i: m.index, target: relPath(dir, m[2] ?? m[4]) });
+  }
+  for (const m of text.matchAll(/new\s+(?:Shared)?Worker\s*\(/g)) {
+    const a = argsFrom(text, m.index + m[0].length);
+    const first = a === null ? '' : topLevel(a, ',')[0].trim();
+    const u = /^new\s+URL\s*\(([\s\S]*)\)$/.exec(first);
+    if (u && argsFrom(first, first.indexOf('(') + 1) === u[1]) {
+      const [l, b, ...rest] = topLevel(u[1], ',');
+      if (rest.length === 0 && b?.trim() === 'import.meta.url' && literal(l) !== null) {
+        const p = relPath(dir, literal(l));
+        r.workers.push({ i: m.index, kind: 'url', targets: p === null ? null : [p] });
+      } else r.workers.push({ i: m.index, kind: 'url', targets: null });
+    } else if (first === '' || /^['"`]/.test(first)) r.workers.push({ i: m.index, kind: 'literal', targets: fromBases(bases, first) });
+    else r.workers.push({ i: m.index, kind: 'dynamic', targets: null });
+  }
+  if (PAGE_EXT.test(name) || /\.svg$/i.test(name)) {
+    for (const m of text.matchAll(/<script\b[^>]*?\b(?:src|href)\s*=\s*(?:(['"])([^'"]*)\1|([^\s>]+))/gi)) {
+      r.scripts.push({ i: m.index, target: relPath(dir, m[2] ?? m[3]) });
+    }
+  }
+  r.workerSignal = r.importScripts.length > 0 || /(?<![\w$.])self\s*\.\s*onmessage\s*=(?!=)/.test(text);
+  return r;
 }
 
 /** Every pattern finding of one code file: [{line, what}]. Also fills `sites` with its WebAssembly call sites. */
@@ -219,33 +339,20 @@ function scanCode(name, text, ctx, sites) {
     at(m.index, 'computed access on a global object');
   }
   if (PAGE_EXT.test(name) && /<base[\s>/]/i.test(text)) at(text.search(/<base[\s>/]/i), 'a <base> element');
-  // Code from outside the archive.
+  // Code from outside the archive: every target must be a code file of the archive (an import may also name a .wasm of it).
   const outside = (i) => at(i, 'code loaded from outside the archive');
-  // A literal path from this file's folder that stays inside the archive (`../` above the archive root is outside it).
-  const relativeLit = (s) => { const l = literal(s); return l !== null && relPath(ctx.dir, l) !== null; };
-  for (const m of text.matchAll(/(?<![\w$.])importScripts\s*\(/g)) {
-    const a = argsFrom(text, m.index + m[0].length);
-    if (a === null || a.trim() === '' || !topLevel(a, ',').every(relativeLit)) outside(m.index);
-  }
-  for (const m of text.matchAll(/(?<![\w$.])import\s*\(/g)) {
-    const a = argsFrom(text, m.index + m[0].length);
-    if (a === null || !relativeLit(topLevel(a, ',')[0])) outside(m.index);
-  }
-  for (const m of text.matchAll(/(?<![\w$.])(?:import|export)\b[^;'"`()]*?\bfrom\s*(['"])([^'"]*)\1|(?<![\w$.])import\s*(['"])([^'"]*)\3/g)) {
-    const spec = m[2] ?? m[4];
-    if (!relativeLit(`'${spec}'`)) outside(m.index);
-  }
-  for (const m of text.matchAll(/new\s+(?:Shared)?Worker\s*\(/g)) {
-    const a = argsFrom(text, m.index + m[0].length);
-    const first = a === null ? '' : topLevel(a, ',')[0].trim();
-    const u = /^new\s+URL\s*\(([\s\S]*)\)$/.exec(first);
-    const ok = u ? (() => { const [l, b] = topLevel(u[1], ','); return relativeLit(l) && b?.trim() === 'import.meta.url'; })() : relativeLit(first);
-    if (!ok) outside(m.index);
-  }
-  if (PAGE_EXT.test(name) || /\.svg$/i.test(name)) {
-    for (const m of text.matchAll(/<script\b[^>]*?\b(?:src|href)\s*=\s*(?:(['"])([^'"]*)\1|([^\s>]+))/gi)) {
-      if (!relativeLit(`'${m[2] ?? m[3]}'`)) outside(m.index);
+  const r = ctx.refs;
+  for (const x of r.importScripts) if (x.targets === null || !x.targets.every((p) => ctx.isCode(p))) outside(x.i);
+  for (const x of [...r.dynImports, ...r.staticImports]) if (x.target === null || !(ctx.isCode(x.target) || ctx.wasm.has(x.target))) outside(x.i);
+  for (const x of r.scripts) if (x.target === null || !ctx.isCode(x.target)) outside(x.i);
+  for (const x of r.workers) {
+    if (x.kind === 'dynamic') {
+      // Not FAIL: the plugin CSP (eve-cyno-desktop host/src/plugincsp.ts) sets no worker-src or child-src, so Workers fall back to
+      // script-src 'self', which admits only the plugin's own origin (its archive files) and no blob: or data: URL.
+      ctx.notes.push({ line: lineAt(text, x.i), what: 'a Worker from a URL that is not a literal (the plugin CSP admits only archive files; every archive script is scanned and may run as a Worker from its own folder)' });
+      continue;
     }
+    if (x.targets === null || !x.targets.every((p) => ctx.isCode(p))) outside(x.i);
   }
   // WebAssembly names.
   for (const m of text.matchAll(/WebAssembly/g)) {
@@ -307,7 +414,7 @@ function scanMagic(text) {
 /** The built folder's *.wasm files by relative name, and the names of anything that is not a regular file or a folder. */
 function walkBuilt(root) {
   const files = new Map(), odd = [];
-  let st;
+  let st, plugin = false;
   try { st = fs.lstatSync(root); } catch { return { error: 'the built folder does not exist' }; }
   if (!st.isDirectory()) return { error: 'the built folder is not a folder' };
   const stack = [''];
@@ -318,12 +425,13 @@ function walkBuilt(root) {
       if (++count > MAX_BUILT_FILES) return { error: `more than ${MAX_BUILT_FILES} files in the built folder` };
       const r = rel === '' ? d.name : `${rel}/${d.name}`;
       const s = fs.lstatSync(path.join(root, r));
+      if (d.name.toLowerCase() === 'plugin.json') plugin = true;
       if (s.isDirectory()) stack.push(r);
       else if (!s.isFile()) odd.push(r);
       else if (WASM_EXT.test(r)) files.set(r, sha256(fs.readFileSync(path.join(root, r))));
     }
   }
-  return { files, odd };
+  return { files, odd, plugin };
 }
 
 // ---- the check --------------------------------------------------------------------------------------------------------------------
@@ -375,6 +483,13 @@ export function wasmCheck({ archive, built, entry, version }) {
   const b = walkBuilt(built);
   if (b.error) fail.push(`R2: ${b.error}`);
   else {
+    // Provenance: a built folder that is, holds or lies in the archive's folder, or holds an unpacked plugin, was not rebuilt.
+    let real = null, arcDir = null;
+    try { real = fs.realpathSync(built); arcDir = fs.realpathSync(path.dirname(archive)); } catch { /* checked below */ }
+    if (real === null || arcDir === null || real === arcDir || real.startsWith(arcDir + path.sep) || arcDir.startsWith(real + path.sep)) {
+      fail.push('R2: the built folder and the archive\'s folder overlap');
+    }
+    if (b.plugin) fail.push('R2: the built folder holds a plugin.json');
     for (const r of b.odd) fail.push(`R2 ${nameOf(r)}: not a regular file in the built folder`);
     for (const [name, h] of inArchive) {
       const got = b.files.get(name);
@@ -393,15 +508,59 @@ export function wasmCheck({ archive, built, entry, version }) {
   md.push('', '#### R3: WebAssembly loads in pages and Workers', '');
   const wasm = new Set(inArchive.keys());
   const pageDirs = [...new Set(files.filter((e) => PAGE_EXT.test(e.name)).map((e) => path.posix.dirname(e.name)).map((d) => (d === '.' ? '' : d)))];
-  const sites = [], findings = [];
+  const sites = [], findings = [], notes = [];
+  const names = new Set(files.map((e) => e.name));
+  const isCode = (p) => p !== null && names.has(p) && CODE_EXT.test(p);
+  const dirOf = (n) => (path.posix.dirname(n) === '.' ? '' : path.posix.dirname(n));
+  // Code files: text, and the URL bases a classic script may run under. A page resolves against its own folder; any other
+  // script against its folder and every page's folder, then (second pass) the folder of every Worker script that reaches it.
+  const code = [];
   for (const e of files) {
     if (WASM_EXT.test(e.name)) continue;
-    const text = Buffer.from(e.data).toString('latin1');
+    const data = Buffer.from(e.data);
+    const text = data.toString('latin1');
     for (const f of scanMagic(text)) findings.push({ name: e.name, ...f });
     if (!CODE_EXT.test(e.name)) continue;
-    const dir = path.posix.dirname(e.name) === '.' ? '' : path.posix.dirname(e.name);
-    const plainBases = PAGE_EXT.test(e.name) ? [dir] : [...new Set([dir, ...pageDirs])];
-    for (const f of scanCode(e.name, text, { text, dir, plainBases, wasm }, sites)) findings.push({ name: e.name, ...f });
+    // The text scan reads bytes as latin1: a UTF-16 file or one with NUL bytes would hide its names from it.
+    if ((data[0] === 0xff && data[1] === 0xfe) || (data[0] === 0xfe && data[1] === 0xff) || data.includes(0)) {
+      findings.push({ name: e.name, line: null, what: 'UTF-16 or a NUL byte in a code file' });
+      continue;
+    }
+    const dir = dirOf(e.name);
+    const provisional = PAGE_EXT.test(e.name) ? [dir] : [...new Set([dir, ...pageDirs])];
+    code.push({ name: e.name, text, dir, provisional, refs: refsOf(e.name, text, dir, provisional) });
+  }
+  const byName = new Map(code.map((c) => [c.name, c]));
+  const workers = new Set(code.filter((c) => c.refs.workerSignal && !PAGE_EXT.test(c.name)).map((c) => c.name));
+  const pageLoaded = new Set();
+  for (const c of code) {
+    for (const x of c.refs.workers) for (const t of x.targets ?? []) if (byName.has(t) && !PAGE_EXT.test(t)) workers.add(t);
+    for (const x of c.refs.scripts) if (x.target !== null) pageLoaded.add(x.target);
+    for (const x of [...c.refs.staticImports, ...c.refs.dynImports]) if (x.target !== null) pageLoaded.add(x.target);
+  }
+  // Every file a Worker reaches through imports and importScripts also runs under that Worker's folder. Inside the Worker an
+  // importScripts URL resolves against the Worker script, whichever file calls it.
+  const workerDirs = new Map();
+  for (const w of workers) {
+    const seen = new Set([w]), queue = [w];
+    while (queue.length) {
+      const c = byName.get(queue.shift());
+      if (!c) continue;
+      const next = [...c.refs.staticImports.map((x) => x.target), ...c.refs.dynImports.map((x) => x.target),
+        ...c.refs.importScripts.flatMap((x) => (x.args ?? []).flatMap((a) => fromBases([dirOf(w)], a) ?? []))];
+      for (const t of next) if (t !== null && !seen.has(t)) { seen.add(t); queue.push(t); }
+    }
+    for (const s of seen) { if (!workerDirs.has(s)) workerDirs.set(s, new Set()); workerDirs.get(s).add(dirOf(w)); }
+  }
+  for (const c of code) {
+    const wd = [...(workerDirs.get(c.name) ?? [])];
+    const plainBases = PAGE_EXT.test(c.name) ? [c.dir]
+      : workers.has(c.name) && !pageLoaded.has(c.name) ? [...new Set([c.dir, ...wd])]
+        : [...new Set([c.dir, ...pageDirs, ...wd])];
+    const ctx = { text: c.text, dir: c.dir, plainBases, wasm, isCode, notes: [], refs: refsOf(c.name, c.text, c.dir, plainBases),
+      argSpans: loaderCalls(c.text).map((x) => [x.open, x.open + (x.args === null ? 0 : topLevel(x.args, ',')[0].length)]) };
+    for (const f of scanCode(c.name, c.text, ctx, sites)) findings.push({ name: c.name, ...f });
+    for (const n of ctx.notes) notes.push({ name: c.name, ...n });
   }
   if (sites.length === 0) md.push('- no call site');
   for (const s of sites) {
@@ -413,8 +572,13 @@ export function wasmCheck({ archive, built, entry, version }) {
   md.push('', '#### Findings', '');
   if (findings.length === 0) md.push('- none');
   for (const f of findings) {
-    md.push(`- \`${nameOf(f.name)}:${f.line}\`: ${f.what}`);
-    fail.push(`${nameOf(f.name)}:${f.line}: ${f.what}`);
+    const at = f.line === null ? nameOf(f.name) : `${nameOf(f.name)}:${f.line}`;
+    md.push(`- \`${at}\`: ${f.what}`);
+    fail.push(`${at}: ${f.what}`);
+  }
+  if (notes.length) {
+    md.push('', '#### Notes (not failures)', '');
+    for (const n of notes) md.push(`- ${nameOf(n.name)}:${n.line}: ${n.what}`);
   }
 
   md.push('', 'Not proven here: that the built folder came from the source above at the version\'s tag with its README command, what the '

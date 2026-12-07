@@ -8,7 +8,7 @@
 //          [--archive-cache <dir>] [--mirror-url <prefix>|none]
 //   <H> is the pull request head by all 40 hex digits; <checkout> holds main <B>, origin/main and FETCH_HEAD as RUNBOOK 1.3 and 1.4
 //   leave them. --desktop-dir is needed for a vendor-only change (the vendor check); --wasm-comments lets the class wasm pass when the
-//   project account's WASM-CHECK PASS comment names each flagged version and its archive SHA-256. --archive-cache and --mirror-url go
+//   project account's newest WASM-CHECK verdict comment for each flagged version is PASS with its archive SHA-256. --archive-cache and --mirror-url go
 //   to check.mjs review unchanged.
 // The checks, in order; an error ends the run, every other failure is a reason and the run goes on:
 //   1. the pull request is open, into main, at head <H>, from eve-cyno/plugins, and its author is the required reviewer of the
@@ -354,6 +354,7 @@ export async function autoMerge(argv, { env = process.env, out = (l) => console.
         if (flagged.length === 0) { reason('class wasm (no FLAG wasm line to match)'); continue; }
         const cs = await commentsOf(pr, env);
         if (cs.error) stop(cs.error);
+        // The last non-empty line of each project-account comment, oldest first (the issue comments API lists in creation order).
         const mine = cs.comments.filter((x2) => x2.login === who.login && x2.id === who.id)
           .map((x2) => x2.body.split('\n').map((l) => l.trim()).filter(Boolean).at(-1) ?? '');
         for (const f of flagged) {
@@ -361,7 +362,10 @@ export async function autoMerge(argv, { env = process.env, out = (l) => console.
           const e = t === null ? null : parseJson(t);
           const v = e && isObj(e.value) && Array.isArray(e.value.versions) ? e.value.versions.find((x2) => isObj(x2) && x2.version === f.version) : null;
           const sha = v && typeof v.sha256 === 'string' && /^[0-9a-f]{64}$/.test(v.sha256) ? v.sha256 : null;
-          if (!sha || !mine.includes(`WASM-CHECK PASS ${f.id}@${f.version} sha256 ${sha}`)) {
+          // The newest verdict for this version decides: a later FAIL withdraws an earlier PASS.
+          const head = `${f.id}@${f.version}`;
+          const newest = mine.findLast((l) => /^WASM-CHECK (?:PASS|FAIL) /.test(l) && l.split(' ')[2].replace(/:$/, '') === head);
+          if (!sha || newest !== `WASM-CHECK PASS ${head} sha256 ${sha}`) {
             reason(`class wasm (no WASM-CHECK PASS comment for ${shown(f.id)}@${shown(f.version)})`);
           }
         }

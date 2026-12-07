@@ -517,6 +517,21 @@ describe('auto-merge.mjs: refusals (OWNER MERGE, exit 3)', () => {
     const body = `WASM-CHECK PASS ${FP}@1.0.0 sha256 ${sha(A100)}`;
     refused(await verdict(r, { args: ['--wasm-comments'], comments: [comment(body)] }), /^class wasm/);
   });
+  test('AM-wasm-newest: the newest project-account WASM-CHECK line for the version decides', async () => {
+    const r = repo({ head: { entries: [THIRD, fpEntry([VWASM])], files: vendorFiles(D0) } });
+    const pass = `report\n\nWASM-CHECK PASS ${FP}@1.0.0 sha256 ${sha(AWASM)}`;
+    const fail = `report\n\nWASM-CHECK FAIL ${FP}@1.0.0: R3 main.js:1: WebAssembly.instantiate argument unresolved`;
+    refused(await verdict(r, { args: ['--wasm-comments'], comments: [comment(pass), comment(fail)] }), /^class wasm/);
+    const ok = await verdict(r, { args: ['--wasm-comments'], comments: [comment(fail), comment(pass)] });
+    assert.equal(ok.code, 0, `${ok.out}\n${ok.err}`);
+    // A newer FAIL by another account is ignored; a newer project-account comment that is not a verdict changes nothing.
+    const other = await verdict(r, { args: ['--wasm-comments'], comments: [comment(pass), comment(fail, { login: 'someone-else', id: 42 }), comment('thanks')] });
+    assert.equal(other.code, 0, `${other.out}\n${other.err}`);
+    // A FAIL for a version that only shares a prefix is another version's.
+    const fail10 = `WASM-CHECK FAIL ${FP}@1.0.01: R2 x.wasm: the rebuilt file has another SHA-256`;
+    const ok2 = await verdict(r, { args: ['--wasm-comments'], comments: [comment(pass), comment(fail10)] });
+    assert.equal(ok2.code, 0, `${ok2.out}\n${ok2.err}`);
+  });
   test('AM-identity: the reviewer\'s login written in the head', async () => {
     const r = repo({ head: { entries: [THIRD, fpEntry([V100], { description: `Ask ${REVIEWER.login} about it.` })], files: vendorFiles(D0) } });
     refused(await verdict(r), /^reviewer identity written at [0-9a-f]{40}$/);
