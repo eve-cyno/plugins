@@ -13,6 +13,10 @@
 //   jobs show attempt 1 did not sign (GitHub may list a re-run's latest approvals only: unverified, docs/RUNBOOK.md); a re-run whose
 //   attempt 1 cannot be read from the list, or signed with no approval listed, and an approved run with no sign job, are ERRORs;
 // - the compare status of <A> to <B> (GET .../compare/<A>...<B>) and the compare view to read.
+// - from the command line, the trusted worktree is the checkout this tool runs from (its top level, read with git, clean in
+//   git status, untracked files included): <A> must be its HEAD <T>, else NO APPROVAL before the compare request (line
+//   A MATCHES TRUSTED HEAD when it is); a dirty or unreadable trusted worktree is an ERROR before any request; a FIRST PUBLISH prints
+//   TRUSTED HEAD <T> (that <T> is <X>, the newest commit read in full, stays the owner's check). The CI callers pass no trusted worktree.
 // The reviewer is the only required reviewer of environment index, read now from GitHub (tools/lib/reviewer.mjs); no login or id is
 // written in the repository, and this tool prints neither. Fail closed: any request that fails, a list that did not come back whole,
 // or an environment that does not name exactly one reviewer is an ERROR, never "no approved run".
@@ -24,8 +28,9 @@
 //   tools/lib/basetree.mjs or tools/lib/gitsafe.mjs: NO APPROVAL), with a NOTE line before it naming the changed entries that are not
 //   firstParty: true at <B>. Without --repo-dir the output is as it was before the RANGE line.
 //
-// Usage: node tools/approved-base.mjs --run <run id> [--repo-dir <checkout>]
-// Exit 0: <A> found and <B> is ahead of it or identical (and the range not REFUSED); 1: NO APPROVAL (RANGE REFUSED included), NOT A
+// Usage: node tools/approved-base.mjs --run <run id> [--repo-dir <checkout>]   (run from the trusted worktree)
+// Exit 0: <A> found, the trusted worktree's HEAD, and <B> is ahead of it or identical (and the range not REFUSED); 1: NO APPROVAL
+// (RANGE REFUSED and <A> not the trusted HEAD included), NOT A
 // FIRST PUBLISH (no <A>, but a run has an approved index and a successful sign: its signed head may have gone live, as recovery R2
 // counts it) or ERROR (the range unreadable in the checkout included); 2: usage; 3: FIRST PUBLISH (no run has an approved index and a
 // successful sign; allowed only under the runbook's first-publish rule).
@@ -33,7 +38,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { HOST, REPO, getAll, getJson, oneLine } from './lib/github.mjs';
 import { gitArgs, gitEnv } from './lib/gitsafe.mjs';
 import { readReviewer } from './lib/reviewer.mjs';
@@ -97,7 +102,7 @@ export function notOwnRun(run) {
   return notOwnEvent(run) || notOwnRepo(run);
 }
 
-const BY_HAND = 'read every attempt on the run page and against the Discord head log (docs/RUNBOOK.md, a re-run)';
+const BY_HAND = "read every attempt on the run page; <A> must be the trusted worktree's commit (docs/RUNBOOK.md, a re-run)";
 
 /**
  * A run's review state: { why } when it has no approval of environment index by the user `id` (the environment's reviewer), else
@@ -162,6 +167,28 @@ function git(dir, args, env) {
   if (r.error) return { why: `git could not run (${r.error.code ?? r.error.message})` };
   if (r.status !== 0) return { why: `git ${args[0] === '--literal-pathspecs' ? args[1] : args[0]} exited ${r.status ?? r.signal}`, status: r.status };
   return { out: r.stdout };
+}
+
+/**
+ * The HEAD commit of the trusted worktree `dir`: { head } when `dir` is the top level of a git checkout (both resolved), HEAD names a
+ * commit and git status lists nothing (untracked files and submodules included; ignored files are not listed), else { why }.
+ */
+export function trustedHead(dir, env) {
+  let real;
+  try { real = fs.realpathSync(dir); } catch { return { why: 'is not a folder' }; }
+  const top = git(real, ['rev-parse', '--show-toplevel'], env);
+  if (top.why) return { why: `is not a git checkout (${top.why})` };
+  let topReal;
+  try { topReal = fs.realpathSync(top.out.toString('utf8').replace(/\n$/, '')); } catch { return { why: 'names a top level that is not a folder' }; }
+  if (topReal !== real) return { why: 'is not the top level of its checkout' };
+  const head = git(real, ['rev-parse', '--verify', '--quiet', '--end-of-options', 'HEAD^{commit}'], env);
+  const h = head.why ? '' : head.out.toString('utf8').trim();
+  if (!SHA_RE.test(h)) return { why: 'has no HEAD commit' };
+  const st = git(real, ['--no-optional-locks', 'status', '--porcelain', '-z', '--untracked-files=all', '--ignore-submodules=none'], env);
+  if (st.why) return { why: `git status failed (${st.why})` };
+  const listed = st.out.toString('utf8').split('\0').filter(Boolean).length;
+  if (listed > 0) return { why: `is not clean (git status lists ${listed} entries)` };
+  return { head: h };
 }
 
 /** Whether `rev` (40 hex) names itself as a commit in `dir`. */
@@ -260,12 +287,19 @@ export function rangeOf({ repoDir, A, B, env }) {
 
 /**
  * Finds <A> for run `runId`. `env` is the environment gh and git run with. `repoDir`: a checkout holding <A> and <B>, in which the
- * RANGE line of <A>...<B> is read (rangeOf); null: no RANGE line, the output as before.
+ * RANGE line of <A>...<B> is read (rangeOf); null: no RANGE line, the output as before. `trustedDir`: the trusted worktree (the CLI
+ * passes the checkout it runs from), whose HEAD <T> <A> must be (trustedHead, read before any request); null: no such check (CI).
  */
-export async function approvedBase({ runId, env, repoDir = null }) {
+export async function approvedBase({ runId, env, repoDir = null, trustedDir = null }) {
   const lines = [];
   const done = (code, line) => { if (line) lines.push(line); return { code, lines }; };
   const opts = { env };
+  let T = null;
+  if (trustedDir !== null) {
+    const t = trustedHead(trustedDir, env);
+    if (t.why) return done(1, `ERROR: trusted worktree ${shown(trustedDir)} ${oneLine(t.why)}`);
+    T = t.head;
+  }
   try {
     const under = await getJson(`${R}/actions/runs/${runId}`, opts);
     if (under.error) throw under;
@@ -303,8 +337,11 @@ export async function approvedBase({ runId, env, repoDir = null }) {
 
       const A = run.head_sha;
       lines.push(`A ${A} from ${label(run)}: ${oneLine(run.html_url ?? '')}`);
-      lines.push('Confirm on that run page that the index approval shown is your own, and that A is the newest entry');
-      lines.push('of the Discord head log with a successful sign and upload.');
+      if (T !== null) {
+        if (A !== T) return done(1, `NO APPROVAL: ${A} is not the trusted worktree's commit ${T}`);
+        lines.push('A MATCHES TRUSTED HEAD');
+      }
+      lines.push('Confirm on that run page that the index approval shown is your own and that its commit is A.');
       const cmp = await getJson(`${R}/compare/${A}...${B}`, opts);
       if (cmp.error) throw cmp;
       const status = isObj(cmp.value) ? cmp.value.status : undefined;
@@ -329,9 +366,10 @@ export async function approvedBase({ runId, env, repoDir = null }) {
         + 'of an event of its workflow has a successful upload, so there is no <A>: only a repair run (recovery R2) may follow, read as the runbook says for a first '
         + 'publish and for a repair; any other run under review: no approval.');
     }
+    if (T !== null) lines.push(`TRUSTED HEAD ${T}`);
     return done(3, "FIRST PUBLISH: no other run of publish.yml or resign.yml has an approval of index by the environment's reviewer and "
-      + 'a successful sign job. Treat <B> as a first publish only while the Discord head log has no entry with a successful sign; '
-      + 'otherwise this is NO APPROVAL (runs or approvals may have been deleted).');
+      + 'a successful sign job. Treat <B> as a first publish only while the trusted worktree\'s commit is <X>, the newest commit you read '
+      + 'in full, and no index head was ever published; otherwise this is NO APPROVAL (runs or approvals may have been deleted).');
   } catch (e) {
     return done(1, `ERROR: ${oneLine(e && e.error ? e.error : e)}`);
   }
@@ -360,7 +398,9 @@ async function main(argv) {
       return 2;
     }
   }
-  const r = await approvedBase({ runId: Number(a.run), env: process.env, repoDir: dir ?? null });
+  // The trusted worktree is the checkout this file belongs to (trustedHead refuses a folder that is not its top level).
+  const trustedDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+  const r = await approvedBase({ runId: Number(a.run), env: process.env, repoDir: dir ?? null, trustedDir });
   process.stdout.write(`${r.lines.join('\n')}\n`);
   return r.code;
 }

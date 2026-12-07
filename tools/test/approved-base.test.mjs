@@ -13,7 +13,6 @@ import { fileURLToPath } from 'node:url';
 import { approvedBase } from '../approved-base.mjs';
 import { REVIEWER as WHO, envDoc, makeGhStub, stubEnv, userReviewer } from './ghstub.mjs';
 
-const TOOL = fileURLToPath(new URL('../approved-base.mjs', import.meta.url));
 const temps = [];
 after(() => { for (const t of temps) fs.rmSync(t, { recursive: true, force: true }); });
 const BIN = makeGhStub(temps);
@@ -24,6 +23,51 @@ const B = sha('b');
 const A = sha('a');
 /** The login or the id of the test reviewer, anywhere in a text. */
 const NAMES_REVIEWER = new RegExp(`${WHO.login}|${WHO.id}`, 'i');
+/** The owner is never sent to Discord by this tool (ruling R3: Discord stays only for repair runs, read by the runbook). */
+const NAMES_DISCORD = /discord/i;
+
+const GIT_ENV = {
+  ...process.env, GIT_AUTHOR_NAME: 'test', GIT_AUTHOR_EMAIL: 'test@example.invalid', GIT_COMMITTER_NAME: 'test',
+  GIT_COMMITTER_EMAIL: 'test@example.invalid', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null',
+};
+const git = (dir, ...a) => {
+  const r = spawnSync('git', ['-C', dir, ...a], { encoding: 'utf8', env: GIT_ENV });
+  if (r.status !== 0) throw new Error(`git ${a.join(' ')}: ${r.stderr}`);
+  return r.stdout.trim();
+};
+const write = (dir, files) => {
+  for (const [p, text] of Object.entries(files)) {
+    const f = path.join(dir, p);
+    if (text === null) { fs.rmSync(f); continue; }
+    fs.mkdirSync(path.dirname(f), { recursive: true });
+    fs.writeFileSync(f, text);
+  }
+};
+const commit = (dir, msg) => { git(dir, 'add', '-A'); git(dir, 'commit', '-q', '--allow-empty', '-m', msg); return git(dir, 'rev-parse', 'HEAD'); };
+const tempDir = (prefix) => { const d = fs.mkdtempSync(path.join(os.tmpdir(), prefix)); temps.push(d); return d; };
+/** A git repository with one commit of `files`: { dir, head }. */
+function repo(files = { 'README.md': 'trusted\n' }) {
+  const dir = tempDir('ab-trusted-');
+  git(dir, 'init', '-q', '-b', 'main');
+  write(dir, files);
+  return { dir, head: commit(dir, 'trusted') };
+}
+const ROOT = fileURLToPath(new URL('../..', import.meta.url));
+/**
+ * The trusted worktree for a CLI run: a git repository holding a copy of this checkout's tools/ (tests left out) and
+ * vendor/eve-cyno-host/ (merge-scope loads its manifest code), node_modules linked and excluded, plus `files`; one commit. The tool
+ * reads the HEAD of the checkout it runs from, so the copy's tool is the one run: { dir, head, tool }.
+ */
+function toolRepo(files = {}) {
+  const dir = tempDir('ab-tools-');
+  git(dir, 'init', '-q', '-b', 'main');
+  fs.cpSync(path.join(ROOT, 'tools'), path.join(dir, 'tools'), { recursive: true, filter: (src) => path.resolve(src) !== path.join(ROOT, 'tools', 'test') });
+  fs.cpSync(path.join(ROOT, 'vendor', 'eve-cyno-host'), path.join(dir, 'vendor', 'eve-cyno-host'), { recursive: true });
+  fs.symlinkSync(path.join(ROOT, 'node_modules'), path.join(dir, 'node_modules'));
+  fs.appendFileSync(path.join(dir, '.git', 'info', 'exclude'), 'node_modules\n');
+  write(dir, files);
+  return { dir, head: commit(dir, 'trusted'), tool: path.join(dir, 'tools', 'approved-base.mjs') };
+}
 
 /** One workflow run as the list and get endpoints answer it. */
 function run(id, wf, headSha, created) {
@@ -76,6 +120,7 @@ async function call(spec, { runId = 300 } = {}) {
   const r = await approvedBase({ runId, env });
   const text = r.lines.join('\n');
   assert.doesNotMatch(text, NAMES_REVIEWER, 'the reviewer\'s login and id are never printed');
+  assert.doesNotMatch(text, NAMES_DISCORD, 'no output line names Discord');
   return { ...r, text, calls: log() };
 }
 /** The case finds <A> = GOOD's commit after skipping `skipped` with a line matching `why`. */
@@ -224,7 +269,7 @@ describe('approved-base: direction and failures', () => {
     const r = await call({ under: UNDER, others: [{ run: run(251, 'publish.yml', sha('c'), '2026-12-05T10:00:00Z'), approvals: [approval(REVIEWER, ['mirror'])], jobs: jobs(251, [['sign-test', 'success'], ['upload', 'success']]) }] });
     assert.equal(r.code, 3, r.text);
     assert.match(r.text, /^FIRST PUBLISH: /m);
-    assert.match(r.text, /only while the Discord head log has no entry with a successful sign/);
+    assert.match(r.text, /only while the trusted worktree's commit is <X>, the newest commit you read in full, and no index head was ever published/);
   });
   test('AB-first-publish-signed: a run with an approved index and a successful sign but no successful upload means no first publish', async () => {
     // Its signed head may have gone live (it is a recovery R2 candidate), so a missing live head after it is a deleted head.
@@ -265,7 +310,7 @@ describe('approved-base: direction and failures', () => {
       const r = await call({ under: UNDER, others: [rerun(2, approvals, signed), ...others] });
       assert.equal(r.code, 1, r.text);
       assert.match(r.text, /^ERROR: run 254 \(publish\.yml, created [^)]*\) lists no approval of index by the environment's reviewer, yet job sign of attempt 1 concluded success/m);
-      assert.match(r.text, /read every attempt on the run page and against the Discord head log \(docs\/RUNBOOK\.md, a re-run\)/);
+      assert.match(r.text, /read every attempt on the run page; <A> must be the trusted worktree's commit \(docs\/RUNBOOK\.md, a re-run\)/);
       assert.doesNotMatch(r.text, /^(A |FIRST PUBLISH)/m, 'neither an older <A> nor a first publish past it');
     }
     const unknown = await call({ under: UNDER, others: [rerun(undefined, [], []), GOOD] });
@@ -300,7 +345,7 @@ describe('approved-base: direction and failures', () => {
       const r = await call({ under: UNDER, others: [x, GOOD] });
       assert.equal(r.code, 1, r.text);
       assert.match(r.text, new RegExp(`^ERROR: run 254 \\(publish\\.yml, created [^)]*\\)[: ].*${re.source}`, 'm'));
-      assert.match(r.text, /read every attempt on the run page and against the Discord head log \(docs\/RUNBOOK\.md, a re-run\)/);
+      assert.match(r.text, /read every attempt on the run page; <A> must be the trusted worktree's commit \(docs\/RUNBOOK\.md, a re-run\)/);
       assert.doesNotMatch(r.text, /^A /m, 'no older run becomes <A> past it');
     }
   });
@@ -343,14 +388,29 @@ describe('approved-base: direction and failures', () => {
     assert.match(r.text, /^ERROR: run 300 is a run of \.github\/workflows\/check\.yml/m);
   });
   test('AB-cli: exit codes and usage', () => {
-    const { env } = stubEnv(BIN, routes({ under: UNDER, others: [GOOD] }), temps);
-    const cli = (args) => spawnSync(process.execPath, [TOOL, ...args], { encoding: 'utf8', env });
+    // The CLI checks <A> against the HEAD of the checkout it runs from: a copy of the tool in a trusted worktree at T.
+    const t = toolRepo();
+    const good = { ...GOOD, run: { ...GOOD.run, head_sha: t.head } };
+    const { env } = stubEnv(BIN, routes({ under: UNDER, others: [good] }), temps);
+    const cli = (args) => spawnSync(process.execPath, [t.tool, ...args], { encoding: 'utf8', env });
     const ok = cli(['--run', '300']);
     assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+    assert.match(ok.stdout, /^A MATCHES TRUSTED HEAD$/m);
     assert.doesNotMatch(ok.stdout + ok.stderr, NAMES_REVIEWER);
-    const exit = (spec) => spawnSync(process.execPath, [TOOL, '--run', '300'], { encoding: 'utf8', env: stubEnv(BIN, routes(spec), temps).env }).status;
-    assert.equal(exit({ under: UNDER, others: [GOOD], compare: 'behind' }), 1, 'NO APPROVAL exits 1');
-    assert.equal(exit({ under: UNDER, others: [] }), 3, 'FIRST PUBLISH exits 3');
+    assert.doesNotMatch(ok.stdout + ok.stderr, NAMES_DISCORD);
+    const exit = (spec, tool = t.tool) => spawnSync(process.execPath, [tool, '--run', '300'], { encoding: 'utf8', env: stubEnv(BIN, routes(spec), temps).env });
+    assert.equal(exit({ under: UNDER, others: [good], compare: 'behind' }).status, 1, 'NO APPROVAL exits 1');
+    const first = exit({ under: UNDER, others: [] });
+    assert.equal(first.status, 3, 'FIRST PUBLISH exits 3');
+    assert.match(first.stdout, new RegExp(`^TRUSTED HEAD ${t.head}$`, 'm'));
+    const differs = exit({ under: UNDER, others: [GOOD] });
+    assert.equal(differs.status, 1, differs.stdout + differs.stderr);
+    assert.match(differs.stdout, new RegExp(`^NO APPROVAL: ${A} is not the trusted worktree's commit ${t.head}$`, 'm'));
+    fs.writeFileSync(path.join(t.dir, 'README.md'), 'dirty\n');
+    const dirty = exit({ under: UNDER, others: [good] });
+    assert.equal(dirty.status, 1, dirty.stdout + dirty.stderr);
+    assert.match(dirty.stdout, /^ERROR: trusted worktree .*not clean/m);
+    fs.rmSync(path.join(t.dir, 'README.md'));
     for (const bad of ['x', '0', '01', '-5', '1.5']) assert.equal(cli(['--run', bad]).status, 2, bad);
     assert.equal(cli([]).status, 2);
     // --repo-dir names the checkout the RANGE line is read in (the reviewer is never read from a checkout): a folder, named.
@@ -365,15 +425,6 @@ describe('approved-base: direction and failures', () => {
 // <B>'s MANIFEST.json), OWNER <names> (anything else) or REFUSED vendor+<tool> (vendor/ with one of the four tools RUNBOOK step 5
 // names; NO APPROVAL, exit 1). A NOTE line names the changed entries that are not firstParty: true at <B>.
 describe('approved-base: the RANGE line of <A>...<B>', () => {
-  const GIT_ENV = {
-    ...process.env, GIT_AUTHOR_NAME: 'test', GIT_AUTHOR_EMAIL: 'test@example.invalid', GIT_COMMITTER_NAME: 'test',
-    GIT_COMMITTER_EMAIL: 'test@example.invalid', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null',
-  };
-  const git = (dir, ...a) => {
-    const r = spawnSync('git', ['-C', dir, ...a], { encoding: 'utf8', env: GIT_ENV });
-    if (r.status !== 0) throw new Error(`git ${a.join(' ')}: ${r.stderr}`);
-    return r.stdout.trim();
-  };
   const entry = (id, firstParty) => `${JSON.stringify({ schema: 1, id, ...(firstParty === undefined ? {} : { firstParty }), versions: [{ version: '1.0.0' }] })}\n`;
   const D0 = sha('d');
   const D1 = sha('e');
@@ -393,15 +444,6 @@ describe('approved-base: the RANGE line of <A>...<B>', () => {
     'vendor/eve-cyno-host/MANIFEST.json': vman(D0),
     'vendor/eve-cyno-host/host/dist/x.js': 'module.exports = 1;\n',
   };
-  const write = (dir, files) => {
-    for (const [p, text] of Object.entries(files)) {
-      const f = path.join(dir, p);
-      if (text === null) { fs.rmSync(f); continue; }
-      fs.mkdirSync(path.dirname(f), { recursive: true });
-      fs.writeFileSync(f, text);
-    }
-  };
-  const commit = (dir, msg) => { git(dir, 'add', '-A'); git(dir, 'commit', '-q', '--allow-empty', '-m', msg); return git(dir, 'rev-parse', 'HEAD'); };
   /** A repository with <A> (BASE_TREE) and <B> (<A> plus `files`, then `change(dir)`): { dir, a, b }. */
   function range(files, change = null) {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ab-range-'));
@@ -422,6 +464,7 @@ describe('approved-base: the RANGE line of <A>...<B>', () => {
     const r = await approvedBase({ runId: 300, env, repoDir: dir });
     const text = r.lines.join('\n');
     assert.doesNotMatch(text, NAMES_REVIEWER, 'the reviewer\'s login and id are never printed');
+    assert.doesNotMatch(text, NAMES_DISCORD, 'no output line names Discord');
     return { ...r, text };
   }
   const READ_LINE = /^Read every change other than the entries\/<id>\.json files and revoked\.json/m;
@@ -522,7 +565,21 @@ describe('approved-base: the RANGE line of <A>...<B>', () => {
     assert.equal(r.lines.filter((l) => l.startsWith('RANGE')).length, 1, r.text);
     assert.match(r.lines[r.lines.length - 1], /^RANGE OWNER "docs\/a\\u\{a\}RANGE\\u\{20\}ENTRIES-ONLY"$/);
   });
-  test('AB-range-none: without --repo-dir the output is the old one, line for line', async () => {
+  test('AB-range-cap: an OWNER list and a NOTE list of 51 or more names show the first 50 and the count', async () => {
+    const pad = (i) => String(i).padStart(2, '0');
+    for (const n of [50, 51, 60]) {
+      const docs = Object.fromEntries(Array.from({ length: n }, (_, i) => [`docs/f${pad(i)}`, 'x\n']));
+      const r = await rcall(range(docs));
+      const first = Array.from({ length: Math.min(n, 50) }, (_, i) => `docs/f${pad(i)}`).join(' ');
+      verdict(r, `RANGE OWNER ${first}${n > 50 ? ` ... (${n} paths in all)` : ''}`);
+      const ids = Array.from({ length: n }, (_, i) => `dev.example.t${pad(i)}`);
+      const e = await rcall(range(Object.fromEntries(ids.map((id) => [`entries/${id}.json`, entry(id)]))));
+      verdict(e, 'RANGE ENTRIES-ONLY');
+      assert.deepEqual(e.lines.filter((l) => l.startsWith('NOTE')),
+        [`NOTE third-party entries in range: ${ids.slice(0, 50).join(' ')}${n > 50 ? ` ... (${n} entries in all)` : ''}`], e.text);
+    }
+  });
+  test('AB-range-none: without --repo-dir (and without the trusted worktree) the output is the old one, line for line, Discord wording out', async () => {
     const r = await call({ under: UNDER, others: [GOOD] });
     assert.equal(r.code, 0, r.text);
     assert.deepEqual(r.lines, [
@@ -530,24 +587,102 @@ describe('approved-base: the RANGE line of <A>...<B>', () => {
       'reviewer: the only required reviewer of environment index, read now (login and id not printed)',
       'skip run 300 (publish.yml, created 2026-12-10T10:00:00Z): the run under review',
       `A ${A} from run 200 (publish.yml, created 2026-12-01T10:00:00Z): https://github.com/eve-cyno/plugins/actions/runs/200`,
-      'Confirm on that run page that the index approval shown is your own, and that A is the newest entry',
-      'of the Discord head log with a successful sign and upload.',
+      'Confirm on that run page that the index approval shown is your own and that its commit is A.',
       `compare ${A}...${B}: ahead`,
       `Read every change other than the entries/<id>.json files and revoked.json (anything else in entries/ too): https://github.com/eve-cyno/plugins/compare/${A}...${B}`,
     ]);
   });
   test('AB-range-cli: --repo-dir prints the RANGE line and REFUSED exits 1', () => {
     for (const [files, code, re] of [[{ 'tools/check.mjs': '// x\n' }, 0, /^RANGE OWNER tools\/check\.mjs$/m],
-      [{ 'vendor/eve-cyno-host/host/dist/x.js': '2;\n', 'tools/lib/gitsafe.mjs': '// x\n' }, 1, /^RANGE REFUSED vendor\+tools\/lib\/gitsafe\.mjs$/m]]) {
-      const x = range(files);
+      [{ 'vendor/eve-cyno-host/zz.txt': '2;\n', 'tools/lib/gitsafe.mjs': '// x\n' }, 1, /^RANGE REFUSED vendor\+tools\/lib\/gitsafe\.mjs$/m]]) {
+      // <A> is the commit of a copy of the tools; the trusted worktree is a second worktree of the same repository, at <A>, and the
+      // tool runs from there; <B> is committed on main in the checkout named by --repo-dir.
+      const t = toolRepo();
+      const trusted = tempDir('ab-trusted-wt-');
+      fs.rmdirSync(trusted);
+      git(t.dir, 'worktree', 'add', '-q', '--detach', trusted, t.head);
+      fs.symlinkSync(path.join(ROOT, 'node_modules'), path.join(trusted, 'node_modules'));
+      write(t.dir, files);
+      const x = { dir: t.dir, a: t.head, b: commit(t.dir, 'B') };
       const under = { run: run(300, 'publish.yml', x.b, '2026-12-10T10:00:00Z'), ...PUBLISHED(300) };
       const good = { run: run(200, 'publish.yml', x.a, '2026-12-01T10:00:00Z'), ...PUBLISHED(200) };
       const extra = { [`GET ${R}/compare/${x.a}...${x.b}`]: { stdout: { status: 'ahead' } } };
       const { env } = stubEnv(BIN, routes({ under, others: [good], extra }), temps);
-      const out = spawnSync(process.execPath, [TOOL, '--run', '300', '--repo-dir', x.dir], { encoding: 'utf8', env });
+      const out = spawnSync(process.execPath, [path.join(trusted, 'tools', 'approved-base.mjs'), '--run', '300', '--repo-dir', x.dir], { encoding: 'utf8', env });
       assert.equal(out.status, code, out.stdout + out.stderr);
       assert.match(out.stdout, re);
+      assert.match(out.stdout, /^A MATCHES TRUSTED HEAD$/m);
       assert.doesNotMatch(out.stdout + out.stderr, NAMES_REVIEWER);
     }
+  });
+});
+
+// T5: with a trusted worktree (the CLI passes the checkout it runs from), <A> must be that worktree's HEAD <T>, and the worktree must be
+// clean and named at its top level; otherwise NO APPROVAL (A is not T) or ERROR (no request is made). FIRST PUBLISH prints T.
+describe('approved-base: <A> against the trusted worktree HEAD', () => {
+  async function tcall(spec, trustedDir) {
+    const { env, log } = stubEnv(BIN, routes(spec), temps);
+    const r = await approvedBase({ runId: 300, env, trustedDir });
+    const text = r.lines.join('\n');
+    assert.doesNotMatch(text, NAMES_REVIEWER, 'the reviewer\'s login and id are never printed');
+    assert.doesNotMatch(text, NAMES_DISCORD, 'no output line names Discord');
+    return { ...r, text, calls: log() };
+  }
+  const at = (head) => ({ ...GOOD, run: { ...GOOD.run, head_sha: head } });
+
+  test('AB-trusted-match: <A> equal to the trusted HEAD prints A MATCHES TRUSTED HEAD after the A line', async () => {
+    const t = repo();
+    const r = await tcall({ under: UNDER, others: [at(t.head)] }, t.dir);
+    assert.equal(r.code, 0, r.text);
+    const i = r.lines.findIndex((l) => l.startsWith(`A ${t.head} from run 200 `));
+    assert.ok(i >= 0, r.text);
+    assert.equal(r.lines[i + 1], 'A MATCHES TRUSTED HEAD', r.text);
+    assert.equal(r.lines[i + 2], 'Confirm on that run page that the index approval shown is your own and that its commit is A.', r.text);
+    assert.match(r.text, new RegExp(`^compare ${t.head}\\.\\.\\.${B}: ahead$`, 'm'));
+  });
+  test('AB-trusted-differs: <A> other than the trusted HEAD is NO APPROVAL, exit 1, before the compare request', async () => {
+    const t = repo();
+    const r = await tcall({ under: UNDER, others: [GOOD] }, t.dir);
+    assert.equal(r.code, 1, r.text);
+    assert.equal(r.lines[r.lines.length - 1], `NO APPROVAL: ${A} is not the trusted worktree's commit ${t.head}`, r.text);
+    assert.doesNotMatch(r.text, /A MATCHES TRUSTED HEAD/);
+    assert.ok(!r.calls.some((a) => /\/compare\//.test(a[a.length - 1])), 'no compare request');
+  });
+  test('AB-trusted-dirty: a modified, staged or untracked file in the trusted worktree is an ERROR, before any request', async () => {
+    for (const [why, dirty] of [
+      ['modified', (d) => fs.writeFileSync(path.join(d, 'README.md'), 'changed\n')],
+      ['staged', (d) => { fs.writeFileSync(path.join(d, 'README.md'), 'changed\n'); git(d, 'add', 'README.md'); }],
+      ['untracked', (d) => fs.writeFileSync(path.join(d, 'new.txt'), 'x\n')],
+      ['untracked in a folder', (d) => { fs.mkdirSync(path.join(d, 'sub')); fs.writeFileSync(path.join(d, 'sub', 'new.txt'), 'x\n'); }],
+      ['deleted', (d) => fs.rmSync(path.join(d, 'README.md'))],
+    ]) {
+      const t = repo();
+      dirty(t.dir);
+      const r = await tcall({ under: UNDER, others: [at(t.head)] }, t.dir);
+      assert.equal(r.code, 1, `${why}: ${r.text}`);
+      assert.match(r.lines[r.lines.length - 1], /^ERROR: trusted worktree .*not clean/, why);
+      assert.doesNotMatch(r.text, /^A /m, why);
+      assert.deepEqual(r.calls, [], `${why}: no request`);
+    }
+  });
+  test('AB-trusted-not-toplevel: a subfolder of a repository, a folder outside any repository, or a repository with no commit is an ERROR', async () => {
+    const t = repo({ 'README.md': 'x\n', 'sub/f.txt': 'y\n' });
+    const empty = tempDir('ab-empty-');
+    git(empty, 'init', '-q', '-b', 'main');
+    for (const [why, dir] of [['subfolder', path.join(t.dir, 'sub')], ['no repository', tempDir('ab-none-')], ['no commit', empty],
+      ['missing', path.join(os.tmpdir(), 'approved-base-no-such-trusted')]]) {
+      const r = await tcall({ under: UNDER, others: [at(t.head)] }, dir);
+      assert.equal(r.code, 1, `${why}: ${r.text}`);
+      assert.match(r.lines[r.lines.length - 1], /^ERROR: trusted worktree /, why);
+      assert.deepEqual(r.calls, [], `${why}: no request`);
+    }
+  });
+  test('AB-trusted-first-publish: FIRST PUBLISH prints TRUSTED HEAD <T> before it', async () => {
+    const t = repo();
+    const r = await tcall({ under: UNDER, others: [] }, t.dir);
+    assert.equal(r.code, 3, r.text);
+    const i = r.lines.indexOf(`TRUSTED HEAD ${t.head}`);
+    const f = r.lines.findIndex((l) => l.startsWith('FIRST PUBLISH: '));
+    assert.ok(i >= 0 && f > i, r.text);
   });
 });
