@@ -17,15 +17,27 @@
 // written in the repository, and this tool prints neither. Fail closed: any request that fails, a list that did not come back whole,
 // or an environment that does not name exactly one reviewer is an ERROR, never "no approved run".
 //
-// Usage: node tools/approved-base.mjs --run <run id>
-// Exit 0: <A> found and <B> is ahead of it or identical; 1: NO APPROVAL, NOT A FIRST PUBLISH (no <A>, but a run has an approved index
-// and a successful sign: its signed head may have gone live, as recovery R2 counts it) or ERROR; 2: usage; 3: FIRST PUBLISH (no run
-// has an approved index and a successful sign; allowed only under the runbook's first-publish rule).
+// - with --repo-dir, a checkout holding <A> and <B>: after the compare line, what <A>...<B> changes, read there with git, as exactly
+//   one line (rangeOf; merge-scope's scopes): RANGE ENTRIES-ONLY (only entries/<id>.json and revoked.json), RANGE VENDOR <D> (those
+//   and regular files under vendor/eve-cyno-host/; <D> is desktop.commit of vendor/eve-cyno-host/MANIFEST.json at <B>), RANGE OWNER
+//   <names> (anything else) or RANGE REFUSED vendor+<tool> (a vendor/ change beside tools/vendor-host.mjs, tools/base-tree.mjs,
+//   tools/lib/basetree.mjs or tools/lib/gitsafe.mjs: NO APPROVAL), with a NOTE line before it naming the changed entries that are not
+//   firstParty: true at <B>. Without --repo-dir the output is as it was before the RANGE line.
+//
+// Usage: node tools/approved-base.mjs --run <run id> [--repo-dir <checkout>]
+// Exit 0: <A> found and <B> is ahead of it or identical (and the range not REFUSED); 1: NO APPROVAL (RANGE REFUSED included), NOT A
+// FIRST PUBLISH (no <A>, but a run has an approved index and a successful sign: its signed head may have gone live, as recovery R2
+// counts it) or ERROR (the range unreadable in the checkout included); 2: usage; 3: FIRST PUBLISH (no run has an approved index and a
+// successful sign; allowed only under the runbook's first-publish rule).
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { pathToFileURL } from 'node:url';
 import { HOST, REPO, getAll, getJson, oneLine } from './lib/github.mjs';
+import { gitArgs, gitEnv } from './lib/gitsafe.mjs';
 import { readReviewer } from './lib/reviewer.mjs';
+import { ownerReason, shown, vendorOnly } from './merge-scope.mjs';
 
 const R = `repos/${REPO}`;
 const WORKFLOWS = ['publish.yml', 'resign.yml'];
@@ -142,8 +154,115 @@ export async function reviewRun(run, id, opts) {
   return { why: '', sign: job('sign'), upload: job('upload') };
 }
 
-/** Finds <A> for run `runId`. `env` is the environment gh runs with. */
-export async function approvedBase({ runId, env }) {
+const MAX_BUFFER = 256 * 1024 * 1024;
+
+/** Runs git in `dir` (replace refs off, no redirecting variables): { out: Buffer } or { why, status }. */
+function git(dir, args, env) {
+  const r = spawnSync('git', gitArgs(dir, args), { env: gitEnv(env), maxBuffer: MAX_BUFFER, timeout: 120_000, windowsHide: true });
+  if (r.error) return { why: `git could not run (${r.error.code ?? r.error.message})` };
+  if (r.status !== 0) return { why: `git ${args[0] === '--literal-pathspecs' ? args[1] : args[0]} exited ${r.status ?? r.signal}`, status: r.status };
+  return { out: r.stdout };
+}
+
+/** Whether `rev` (40 hex) names itself as a commit in `dir`. */
+function isCommit(dir, rev, env) {
+  const r = git(dir, ['rev-parse', '--verify', '--quiet', '--end-of-options', `${rev}^{commit}`], env);
+  return !r.why && r.out.toString('utf8').trim() === rev;
+}
+
+/** The text of the blob at `rev:p` in `dir`: { text } ({ text: null } when the tree of `rev` holds no blob there) or { why }. */
+function blobAt(dir, rev, p, env) {
+  const t = git(dir, ['--literal-pathspecs', 'ls-tree', '-z', '--full-tree', '--end-of-options', rev, '--', p], env);
+  if (t.why) return { why: `git ls-tree of ${rev} at ${shown(p)} failed` };
+  const items = t.out.toString('utf8').split('\0').filter(Boolean);
+  if (items.length === 0) return { text: null };
+  const m = items.length === 1 ? /^[0-7]{6} ([a-z]+) ([0-9a-f]{40}|[0-9a-f]{64})\t([^]*)$/.exec(items[0]) : null;
+  if (!m || m[3] !== p) return { why: `git ls-tree of ${rev} at ${shown(p)} gave an answer this tool does not read` };
+  if (m[1] !== 'blob') return { text: null };
+  const b = git(dir, ['cat-file', 'blob', m[2]], env);
+  return b.why ? { why: `git cat-file of ${rev}:${shown(p)} failed` } : { text: b.out.toString('utf8') };
+}
+const parseJson = (s) => { try { return JSON.parse(s); } catch { return undefined; } };
+
+/** The four tools that vendor/ may not change beside (docs/RUNBOOK.md step 5): the vendor check runs them. */
+export const VENDOR_TOOLS = Object.freeze(['tools/vendor-host.mjs', 'tools/base-tree.mjs', 'tools/lib/basetree.mjs', 'tools/lib/gitsafe.mjs']);
+const VMAN = 'vendor/eve-cyno-host/MANIFEST.json';
+const SHOWN_NAMES = 50;
+const capped = (names, what) => `${names.slice(0, SHOWN_NAMES).join(' ')}${names.length > SHOWN_NAMES ? ` ... (${names.length} ${what} in all)` : ''}`;
+
+const RAW_RE = /^:([0-7]{6}) ([0-7]{6}) ([0-9a-f]{40}|[0-9a-f]{64}) ([0-9a-f]{40}|[0-9a-f]{64}) ([A-Z])$/;
+/** The changes from commit `from` to commit `to`, read as merge-scope reads them: { changes: [{status, srcMode, dstMode, path}] } or { why }. */
+function changesOf(dir, from, to, env) {
+  const r = git(dir, ['diff-tree', '-r', '-z', '--raw', '--no-renames', '--no-ext-diff', '--no-textconv', '--ignore-submodules=none',
+    '--end-of-options', from, to], env);
+  if (r.why) return r;
+  const fields = r.out.toString('latin1').split('\0');
+  if (fields.pop() !== '') return { why: 'git diff-tree output does not end with NUL' };
+  const changes = [];
+  for (let i = 0; i < fields.length; i += 2) {
+    const h = RAW_RE.exec(fields[i]);
+    if (!h || i + 1 >= fields.length) return { why: 'git diff-tree printed a record this tool cannot read' };
+    changes.push({ srcMode: h[1], dstMode: h[2], status: h[5], path: Buffer.from(fields[i + 1], 'latin1').toString('utf8') });
+  }
+  return { changes };
+}
+
+/**
+ * The RANGE line of <A>...<B> read with git in `repoDir` (after the compare status said ahead or identical; <A> must be an ancestor
+ * of <B> there too): { lines, refused } (refused: the tools RANGE REFUSED names, else null) or { why }. The changes are those of
+ * git diff-tree <A> <B>, read as merge-scope reads them (no renames, replace refs off).
+ * - RANGE REFUSED vendor+<tool>...: a vendor/ path changed, and one of VENDOR_TOOLS too;
+ * - RANGE ENTRIES-ONLY: every change is in merge-scope's entry scope (ownerReason null: entries/<id>.json and revoked.json, regular);
+ * - RANGE VENDOR <D>: every other change is in its vendor scope (vendorOnly), <D> the desktop commit <B>'s MANIFEST.json names
+ *   (none readable: { why });
+ * - RANGE OWNER <names>: anything else, naming every change outside the entry scope.
+ * A NOTE line before it names the changed entries/<id>.json files that are not `firstParty: true` at <B> (absent there included).
+ */
+export function rangeOf({ repoDir, A, B, env }) {
+  if (!isCommit(repoDir, A, env)) return { why: `<A> ${A} is not a commit there` };
+  if (!isCommit(repoDir, B, env)) return { why: `<B> ${B} is not a commit there` };
+  const anc = git(repoDir, ['merge-base', '--is-ancestor', A, B], env);
+  if (anc.why) return { why: anc.status === 1 ? '<A> is not an ancestor of <B> there' : anc.why };
+  const c = changesOf(repoDir, A, B, env);
+  if (c.why) return { why: c.why };
+  const lines = [];
+  const third = [];
+  for (const r of c.changes) {
+    const m = /^entries\/([A-Za-z0-9._-]+)\.json$/.exec(r.path);
+    if (!m) continue;
+    const b = blobAt(repoDir, B, r.path, env);
+    if (b.why) return { why: b.why };
+    const j = b.text === null ? undefined : parseJson(b.text);
+    if (!(isObj(j) && j.firstParty === true)) third.push(m[1]);
+  }
+  third.sort();
+  if (third.length > 0) lines.push(`NOTE third-party entries in range: ${capped(third, 'entries')}`);
+  const tools = VENDOR_TOOLS.filter((t) => c.changes.some((r) => r.path === t)).sort();
+  if (tools.length > 0 && c.changes.some((r) => r.path.startsWith('vendor/'))) {
+    lines.push(`RANGE REFUSED vendor+${tools.join('+')}`);
+    return { lines, refused: tools };
+  }
+  const owner = c.changes.filter((r) => ownerReason(r) !== null);
+  if (owner.length === 0) {
+    lines.push('RANGE ENTRIES-ONLY');
+  } else if (owner.every((r) => vendorOnly([r]))) {
+    const man = blobAt(repoDir, B, VMAN, env);
+    if (man.why) return { why: man.why };
+    const j = man.text === null ? undefined : parseJson(man.text);
+    const D = isObj(j) && isObj(j.desktop) ? j.desktop.commit : undefined;
+    if (typeof D !== 'string' || !SHA_RE.test(D)) return { why: `${VMAN} at <B> names no desktop commit (40 hex)` };
+    lines.push(`RANGE VENDOR ${D}`);
+  } else {
+    lines.push(`RANGE OWNER ${capped(owner.map((r) => shown(r.path)), 'paths')}`);
+  }
+  return { lines, refused: null };
+}
+
+/**
+ * Finds <A> for run `runId`. `env` is the environment gh and git run with. `repoDir`: a checkout holding <A> and <B>, in which the
+ * RANGE line of <A>...<B> is read (rangeOf); null: no RANGE line, the output as before.
+ */
+export async function approvedBase({ runId, env, repoDir = null }) {
   const lines = [];
   const done = (code, line) => { if (line) lines.push(line); return { code, lines }; };
   const opts = { env };
@@ -194,6 +313,14 @@ export async function approvedBase({ runId, env }) {
         return done(1, `NO APPROVAL: compare ${A}...${B} is ${oneLine(status ?? 'no status')}: <B> does not descend from <A>`);
       }
       lines.push(`Read every change other than the entries/<id>.json files and revoked.json (anything else in entries/ too): https://${HOST}/${REPO}/compare/${A}...${B}`);
+      if (repoDir === null) return done(0);
+      const rg = rangeOf({ repoDir, A, B, env });
+      if (rg.why) return done(1, `ERROR: range ${A}...${B} in ${shown(repoDir)}: ${oneLine(rg.why)}`);
+      lines.push(...rg.lines);
+      if (rg.refused) {
+        return done(1, `NO APPROVAL: ${A}...${B} changes vendor/ and ${rg.refused.join(' ')}: the tool change must first reach <A> `
+          + 'through an approved run whose sign and upload succeeded, and the vendor/ change comes in a later run (docs/RUNBOOK.md step 5)');
+      }
       return done(0);
     }
     if (signed) {
@@ -210,12 +337,12 @@ export async function approvedBase({ runId, env }) {
   }
 }
 
-const USAGE = 'usage: node tools/approved-base.mjs --run <run id>';
+const USAGE = 'usage: node tools/approved-base.mjs --run <run id> [--repo-dir <checkout>]';
 
 async function main(argv) {
   let a;
   try {
-    a = parseArgs({ args: argv, strict: true, allowPositionals: false, options: { run: { type: 'string' } } }).values;
+    a = parseArgs({ args: argv, strict: true, allowPositionals: false, options: { run: { type: 'string' }, 'repo-dir': { type: 'string' } } }).values;
   } catch (e) {
     process.stderr.write(`${oneLine(e.message)}\n${USAGE}\n`);
     return 2;
@@ -224,7 +351,16 @@ async function main(argv) {
     process.stderr.write(`--run must be a workflow run id\n${USAGE}\n`);
     return 2;
   }
-  const r = await approvedBase({ runId: Number(a.run), env: process.env });
+  const dir = a['repo-dir'];
+  if (dir !== undefined) {
+    let isDir = false;
+    try { isDir = dir !== '' && !dir.startsWith('-') && fs.statSync(dir).isDirectory(); } catch { isDir = false; }
+    if (!isDir) {
+      process.stderr.write(`--repo-dir must name an existing folder\n${USAGE}\n`);
+      return 2;
+    }
+  }
+  const r = await approvedBase({ runId: Number(a.run), env: process.env, repoDir: dir ?? null });
   process.stdout.write(`${r.lines.join('\n')}\n`);
   return r.code;
 }

@@ -5,6 +5,8 @@
 // the REST answers of the environment, runs, approvals, jobs and compare endpoints; the reviewer is read from the environment.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { after, describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -351,6 +353,201 @@ describe('approved-base: direction and failures', () => {
     assert.equal(exit({ under: UNDER, others: [] }), 3, 'FIRST PUBLISH exits 3');
     for (const bad of ['x', '0', '01', '-5', '1.5']) assert.equal(cli(['--run', bad]).status, 2, bad);
     assert.equal(cli([]).status, 2);
-    assert.equal(cli(['--run', '300', '--repo-dir', '.']).status, 2, 'no reviewer is read from a checkout any more');
+    // --repo-dir names the checkout the RANGE line is read in (the reviewer is never read from a checkout): a folder, named.
+    for (const bad of [[], [''], ['-x'], [path.join(os.tmpdir(), 'approved-base-no-such-folder')]]) {
+      assert.equal(cli(['--run', '300', '--repo-dir', ...bad]).status, 2, `--repo-dir ${bad.join(' ')}`);
+    }
+  });
+});
+
+// T4: with --repo-dir, approved-base reads <A>...<B> with git in that checkout and prints one RANGE line: ENTRIES-ONLY (only
+// entries/<id>.json and revoked.json, regular files), VENDOR <D> (those plus vendor/eve-cyno-host/ only, <D> the desktop commit of
+// <B>'s MANIFEST.json), OWNER <names> (anything else) or REFUSED vendor+<tool> (vendor/ with one of the four tools RUNBOOK step 5
+// names; NO APPROVAL, exit 1). A NOTE line names the changed entries that are not firstParty: true at <B>.
+describe('approved-base: the RANGE line of <A>...<B>', () => {
+  const GIT_ENV = {
+    ...process.env, GIT_AUTHOR_NAME: 'test', GIT_AUTHOR_EMAIL: 'test@example.invalid', GIT_COMMITTER_NAME: 'test',
+    GIT_COMMITTER_EMAIL: 'test@example.invalid', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null',
+  };
+  const git = (dir, ...a) => {
+    const r = spawnSync('git', ['-C', dir, ...a], { encoding: 'utf8', env: GIT_ENV });
+    if (r.status !== 0) throw new Error(`git ${a.join(' ')}: ${r.stderr}`);
+    return r.stdout.trim();
+  };
+  const entry = (id, firstParty) => `${JSON.stringify({ schema: 1, id, ...(firstParty === undefined ? {} : { firstParty }), versions: [{ version: '1.0.0' }] })}\n`;
+  const D0 = sha('d');
+  const D1 = sha('e');
+  const vman = (d) => `${JSON.stringify({ schema: 1, desktop: { commit: d } })}\n`;
+  const BASE_TREE = {
+    'entries/.gitkeep': '',
+    'entries/dev.example.intel.json': entry('dev.example.intel', true),
+    'entries/dev.example.third.json': entry('dev.example.third'),
+    'revoked.json': '[]\n',
+    'tools/check.mjs': "console.log('CHECKS PASSED');\n",
+    'tools/vendor-host.mjs': '// vendor-host\n',
+    'tools/base-tree.mjs': '// base-tree\n',
+    'tools/lib/basetree.mjs': '// basetree\n',
+    'tools/lib/gitsafe.mjs': '// gitsafe\n',
+    'package.json': '{"name":"index","type":"module"}\n',
+    'package-lock.json': '{"lockfileVersion":3}\n',
+    'vendor/eve-cyno-host/MANIFEST.json': vman(D0),
+    'vendor/eve-cyno-host/host/dist/x.js': 'module.exports = 1;\n',
+  };
+  const write = (dir, files) => {
+    for (const [p, text] of Object.entries(files)) {
+      const f = path.join(dir, p);
+      if (text === null) { fs.rmSync(f); continue; }
+      fs.mkdirSync(path.dirname(f), { recursive: true });
+      fs.writeFileSync(f, text);
+    }
+  };
+  const commit = (dir, msg) => { git(dir, 'add', '-A'); git(dir, 'commit', '-q', '--allow-empty', '-m', msg); return git(dir, 'rev-parse', 'HEAD'); };
+  /** A repository with <A> (BASE_TREE) and <B> (<A> plus `files`, then `change(dir)`): { dir, a, b }. */
+  function range(files, change = null) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ab-range-'));
+    temps.push(dir);
+    git(dir, 'init', '-q', '-b', 'main');
+    write(dir, BASE_TREE);
+    const a = commit(dir, 'A');
+    write(dir, files);
+    if (change) change(dir);
+    return { dir, a, b: commit(dir, 'B') };
+  }
+  /** approved-base for a run under review at `b` whose <A> run is at `a`, reading the range in `dir`. */
+  async function rcall({ dir, a, b }) {
+    const under = { run: run(300, 'publish.yml', b, '2026-12-10T10:00:00Z'), ...PUBLISHED(300) };
+    const good = { run: run(200, 'publish.yml', a, '2026-12-01T10:00:00Z'), ...PUBLISHED(200) };
+    const extra = { [`GET ${R}/compare/${a}...${b}`]: { stdout: { status: a === b ? 'identical' : 'ahead' } } };
+    const { env } = stubEnv(BIN, routes({ under, others: [good], extra }), temps);
+    const r = await approvedBase({ runId: 300, env, repoDir: dir });
+    const text = r.lines.join('\n');
+    assert.doesNotMatch(text, NAMES_REVIEWER, 'the reviewer\'s login and id are never printed');
+    return { ...r, text };
+  }
+  const READ_LINE = /^Read every change other than the entries\/<id>\.json files and revoked\.json/m;
+  /** Exactly one RANGE line, the last line, equal to `want`; exit 0. */
+  const verdict = (r, want) => {
+    assert.equal(r.code, 0, r.text);
+    assert.equal(r.lines.filter((l) => l.startsWith('RANGE')).length, 1, r.text);
+    assert.equal(r.lines[r.lines.length - 1], want, r.text);
+    assert.match(r.text, READ_LINE);
+  };
+
+  test('AB-range-tools: a tools file in range is OWNER', async () => {
+    verdict(await rcall(range({ 'tools/check.mjs': "console.log('changed');\n" })), 'RANGE OWNER tools/check.mjs');
+  });
+  test('AB-range-lock: package-lock.json is OWNER', async () => {
+    verdict(await rcall(range({ 'package-lock.json': '{"lockfileVersion":3,"x":1}\n' })), 'RANGE OWNER package-lock.json');
+  });
+  test('AB-range-gitattributes: entries/.gitattributes is OWNER, even beside entries', async () => {
+    verdict(await rcall(range({ 'entries/.gitattributes': '*.json binary\n', 'entries/dev.example.new.json': entry('dev.example.new', true) })),
+      'RANGE OWNER entries/.gitattributes');
+  });
+  test('AB-range-refused: vendor/ with any of the four tools is REFUSED and NO APPROVAL, exit 1', async () => {
+    for (const tool of ['tools/lib/gitsafe.mjs', 'tools/vendor-host.mjs', 'tools/base-tree.mjs', 'tools/lib/basetree.mjs']) {
+      const r = await rcall(range({ 'vendor/eve-cyno-host/host/dist/x.js': 'module.exports = 2;\n', [tool]: '// changed\n' }));
+      assert.equal(r.code, 1, r.text);
+      assert.equal(r.lines.filter((l) => l.startsWith('RANGE')).length, 1, r.text);
+      assert.match(r.text, new RegExp(`^RANGE REFUSED vendor\\+${tool.replace(/[./]/g, '\\$&')}$`, 'm'));
+      assert.match(r.lines[r.lines.length - 1], /^NO APPROVAL: /, r.text);
+    }
+    // Any vendor/ path counts, not only vendor/eve-cyno-host/; two tools are both named.
+    const r = await rcall(range({ 'vendor/other/x': 'x\n', 'tools/lib/gitsafe.mjs': '// changed\n', 'tools/base-tree.mjs': '// changed\n' }));
+    assert.equal(r.code, 1, r.text);
+    assert.match(r.text, /^RANGE REFUSED vendor\+tools\/base-tree\.mjs\+tools\/lib\/gitsafe\.mjs$/m);
+    // A vendor/ deletion counts too.
+    const del = await rcall(range({ 'vendor/eve-cyno-host/host/dist/x.js': null, 'tools/vendor-host.mjs': '// changed\n' }));
+    assert.equal(del.code, 1, del.text);
+    assert.match(del.text, /^RANGE REFUSED vendor\+tools\/vendor-host\.mjs$/m);
+  });
+  test('AB-range-vendor: vendor/eve-cyno-host/ only is VENDOR <D> of <B>, also beside entries', async () => {
+    verdict(await rcall(range({ 'vendor/eve-cyno-host/host/dist/x.js': 'module.exports = 2;\n', 'vendor/eve-cyno-host/MANIFEST.json': vman(D1) })),
+      `RANGE VENDOR ${D1}`);
+    verdict(await rcall(range({ 'vendor/eve-cyno-host/host/dist/y.js': '1;\n', 'entries/dev.example.new.json': entry('dev.example.new', true) })),
+      `RANGE VENDOR ${D0}`);
+    verdict(await rcall(range({ 'vendor/eve-cyno-host/host/dist/x.js': null })), `RANGE VENDOR ${D0}`);
+  });
+  test('AB-range-vendor-refusals: a vendor change outside the vendor scope is OWNER', async () => {
+    verdict(await rcall(range({ 'vendor/other/x': 'x\n' })), 'RANGE OWNER vendor/other/x');
+    verdict(await rcall(range({}, (d) => fs.chmodSync(path.join(d, 'vendor/eve-cyno-host/host/dist/x.js'), 0o755))),
+      'RANGE OWNER vendor/eve-cyno-host/host/dist/x.js');
+    verdict(await rcall(range({}, (d) => fs.symlinkSync('x.js', path.join(d, 'vendor/eve-cyno-host/host/dist/link.js')))),
+      'RANGE OWNER vendor/eve-cyno-host/host/dist/link.js');
+    verdict(await rcall(range({ 'vendor/eve-cyno-host/.gitattributes': '* binary\n' })), 'RANGE OWNER vendor/eve-cyno-host/.gitattributes');
+    verdict(await rcall(range({ 'vendor/eve-cyno-host/host/dist/y.js': '1;\n', 'package.json': '{}\n' })),
+      'RANGE OWNER package.json vendor/eve-cyno-host/host/dist/y.js');
+  });
+  test('AB-range-vendor-no-desktop: a vendor range whose <B> manifest names no desktop commit is an ERROR', async () => {
+    for (const man of [null, '{not json\n', `${JSON.stringify({ schema: 1, desktop: { commit: 'main' } })}\n`, '{"schema":1}\n']) {
+      const r = await rcall(range({ 'vendor/eve-cyno-host/host/dist/x.js': '2;\n', 'vendor/eve-cyno-host/MANIFEST.json': man }));
+      assert.equal(r.code, 1, r.text);
+      assert.match(r.lines[r.lines.length - 1], /^ERROR: .*MANIFEST\.json/, r.text);
+      assert.doesNotMatch(r.text, /^RANGE/m);
+    }
+  });
+  test('AB-range-entries: entries and revoked.json only is ENTRIES-ONLY, with no NOTE for first-party entries', async () => {
+    const r = await rcall(range({ 'entries/dev.example.new.json': entry('dev.example.new', true), 'revoked.json': '[{"id":"x"}]\n' }));
+    verdict(r, 'RANGE ENTRIES-ONLY');
+    assert.doesNotMatch(r.text, /^NOTE/m);
+    verdict(await rcall(range({})), 'RANGE ENTRIES-ONLY');
+  });
+  test('AB-range-third-party: changed entries that are not firstParty: true at <B> are named in one NOTE line', async () => {
+    const r = await rcall(range({
+      'entries/dev.example.third.json': entry('dev.example.third').replace('1.0.0', '1.1.0'),
+      'entries/dev.example.intel.json': entry('dev.example.intel', false),
+      'entries/dev.example.new.json': entry('dev.example.new', true),
+      'entries/dev.example.str.json': entry('dev.example.str', 'true'),
+    }));
+    verdict(r, 'RANGE ENTRIES-ONLY');
+    const notes = r.lines.filter((l) => l.startsWith('NOTE'));
+    assert.deepEqual(notes, ['NOTE third-party entries in range: dev.example.intel dev.example.str dev.example.third'], r.text);
+    const d = await rcall(range({ 'entries/dev.example.third.json': null }));
+    assert.match(d.text, /^NOTE third-party entries in range: dev\.example\.third$/m, 'a deleted entry is not first party at <B>');
+    assert.equal(d.lines[d.lines.length - 1], 'RANGE OWNER entries/dev.example.third.json');
+  });
+  test('AB-range-git-fails-closed: <A> or <B> missing in the checkout, or <A> not an ancestor of <B> there, is an ERROR', async () => {
+    const x = range({ 'entries/dev.example.new.json': entry('dev.example.new', true) });
+    const other = range({});
+    for (const [spec, why] of [[{ ...x, a: sha('c') }, 'A missing'], [{ ...x, b: sha('c') }, 'B missing'], [{ ...x, a: x.b, b: x.a }, 'B before A'],
+      [{ ...x, dir: other.dir }, 'another repository']]) {
+      const r = await rcall(spec);
+      assert.equal(r.code, 1, `${why}: ${r.text}`);
+      assert.match(r.lines[r.lines.length - 1], /^ERROR: /, why);
+      assert.doesNotMatch(r.text, /^RANGE/m, why);
+    }
+  });
+  test('AB-range-names-shown: a path that could forge a line is quoted', async () => {
+    const r = await rcall(range({ 'docs/a\nRANGE ENTRIES-ONLY': 'x\n' }));
+    assert.equal(r.code, 0, r.text);
+    assert.equal(r.lines.filter((l) => l.startsWith('RANGE')).length, 1, r.text);
+    assert.match(r.lines[r.lines.length - 1], /^RANGE OWNER "docs\/a\\u\{a\}RANGE\\u\{20\}ENTRIES-ONLY"$/);
+  });
+  test('AB-range-none: without --repo-dir the output is the old one, line for line', async () => {
+    const r = await call({ under: UNDER, others: [GOOD] });
+    assert.equal(r.code, 0, r.text);
+    assert.deepEqual(r.lines, [
+      `B ${B} from run 300 (publish.yml, created 2026-12-10T10:00:00Z)`,
+      'reviewer: the only required reviewer of environment index, read now (login and id not printed)',
+      'skip run 300 (publish.yml, created 2026-12-10T10:00:00Z): the run under review',
+      `A ${A} from run 200 (publish.yml, created 2026-12-01T10:00:00Z): https://github.com/eve-cyno/plugins/actions/runs/200`,
+      'Confirm on that run page that the index approval shown is your own, and that A is the newest entry',
+      'of the Discord head log with a successful sign and upload.',
+      `compare ${A}...${B}: ahead`,
+      `Read every change other than the entries/<id>.json files and revoked.json (anything else in entries/ too): https://github.com/eve-cyno/plugins/compare/${A}...${B}`,
+    ]);
+  });
+  test('AB-range-cli: --repo-dir prints the RANGE line and REFUSED exits 1', () => {
+    for (const [files, code, re] of [[{ 'tools/check.mjs': '// x\n' }, 0, /^RANGE OWNER tools\/check\.mjs$/m],
+      [{ 'vendor/eve-cyno-host/host/dist/x.js': '2;\n', 'tools/lib/gitsafe.mjs': '// x\n' }, 1, /^RANGE REFUSED vendor\+tools\/lib\/gitsafe\.mjs$/m]]) {
+      const x = range(files);
+      const under = { run: run(300, 'publish.yml', x.b, '2026-12-10T10:00:00Z'), ...PUBLISHED(300) };
+      const good = { run: run(200, 'publish.yml', x.a, '2026-12-01T10:00:00Z'), ...PUBLISHED(200) };
+      const extra = { [`GET ${R}/compare/${x.a}...${x.b}`]: { stdout: { status: 'ahead' } } };
+      const { env } = stubEnv(BIN, routes({ under, others: [good], extra }), temps);
+      const out = spawnSync(process.execPath, [TOOL, '--run', '300', '--repo-dir', x.dir], { encoding: 'utf8', env });
+      assert.equal(out.status, code, out.stdout + out.stderr);
+      assert.match(out.stdout, re);
+      assert.doesNotMatch(out.stdout + out.stderr, NAMES_REVIEWER);
+    }
   });
 });
