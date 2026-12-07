@@ -396,14 +396,19 @@ run page).
    - refuses on a local `ERROR` (the trusted worktree, the ledger, the keys, git in the checkout, verify-live that could not run),
      with or without `--owner-agreed`: fix it and run again;
    - goes on, with `A UNVERIFIED <A>`, only when the API or the live index cannot be read for a reason a later read may get past
-     (`ERROR`: a time-out, a network error, an HTTP 5xx, a 429, a 403 that names a rate limit, a list that changed while it was
-     read), when `<A>`'s run was cancelled after its upload, or when a newer run's `upload` job started (in progress, or concluded
-     after running a step) before verify-run ran (option 1);
+     (`ERROR`: a time-out, a network error reading the live index, an HTTP 5xx, a 429, a 403 that names a rate limit, a list that
+     changed while it was read), when `<A>`'s run was cancelled after its upload, or when a newer run's upload started before
+     verify-run ran (option 1). A newer upload counts as started only when its `upload` job's upload step (the step that writes to
+     the mirror) is in progress or ran: a job that is in progress but still in its setup or checkout steps has not started;
    - stops on every other verdict (a red `verify` job on a completed run, a live head that does not verify with the pinned key or
      is not the run's, a live catalog that is not `<A>`'s, a replay, a missing `mirror` approval, any other failed read: a 404, a
-     403 that is no rate limit, an answer of another shape, anything unclassified): `NO APPROVAL` with the reason. A newer run whose
-     `upload` is not skipped but has not started, and `<A>`'s own run while it is still running (or cancelled before its `verify`
-     job is listed), stop with "wait for the run": run the tool again once that run has ended. A stop means the coordinator asks the owner before any new dispatch. The owner
+     403 that is no rate limit, a `gh` network error with no HTTP status, a redirect or a certificate or TLS error on the live
+     index (verify-run reads it once more without following a redirect to tell these from a passing network error), an answer of
+     another shape, anything unclassified): `NO APPROVAL` with the reason. A newer run whose `upload` is not skipped but has not
+     started, and `<A>`'s own run while it is still running (or cancelled before its `verify` job is listed), stop with "wait for
+     the run": run the tool again once that run has ended. A newer run whose `upload` job ended before its upload step ran (it
+     failed in "Set up job", a checkout or a setup step) is no newer upload: it stops with "the upload never started", and the
+     owner decides (`agree failed <A>`). A stop means the coordinator asks the owner before any new dispatch. The owner
      reads the verdict line and, to go on from that run, types `agree failed <A 40-hex>` in the coordinator's chat; the coordinator
      then runs the tool again with `--owner-agreed <A 40-hex>`, which prints `A FAILED <A>`. The flag must name the current `<A>`
      exactly (else `NO APPROVAL`), covers that run's approval only, is never kept or reused, and changes nothing outside a stop.
@@ -432,8 +437,9 @@ run page).
    `generated` is on no ledger line (until it is understood); or the ledger's newest line does not name `<A>`'s commit. In the
    recovery of step 2 (`A UNVERIFIED <A>` or `A FAILED <A>`) the live head is `<A>`'s or a newer run's and was never verified, so
    the last two rules read instead: the ledger's newest line must name `<T>`'s commit, and the live `generated` must be newer than
-   that line's (else no approval: a replay); the approval message names that `generated` as unverified, beside verify-run's verdict
-   line. The normal path is unchanged. Before the
+   that line's and at or after the `run_started_at` of `<A>`'s run (else no approval: a replay); `approved-base.mjs` prints both
+   floors on its `LIVE FLOOR` line and stops when `<A>`'s run names no `run_started_at`. The approval message names that
+   `generated` as unverified, beside verify-run's verdict line. The normal path is unchanged. Before the
    ledger's first line (written by the first verify-run after the rollout, with `--first`), the live `generated` must equal the one
    in the run summary of `<A>`'s run. The ledger is on the workstation and agent-writable ("Known residuals"). The Discord head log
    of the uptime Worker stays as a notice, not a gate: only a repair run is checked against it (step 6).

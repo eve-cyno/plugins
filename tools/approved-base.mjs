@@ -61,6 +61,7 @@ import { ownerReason, shown, vendorOnly } from './merge-scope.mjs';
 const R = `repos/${REPO}`;
 const WORKFLOWS = ['publish.yml', 'resign.yml'];
 const SHA_RE = /^[0-9a-f]{40}$/;
+const ISO_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/;
 const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 /** The workflow file (publish.yml or resign.yml) of a run, or undefined. */
 export const wfOf = (run) => (isObj(run) && typeof run.path === 'string' ? WORKFLOWS.find((w) => run.path === `.github/workflows/${w}`) : undefined);
@@ -425,8 +426,9 @@ export async function approvedBase({ runId, env, repoDir = null, trustedDir = nu
  * `lines` (go on with the range <T>...<B>). <T> must be an ancestor of <A>, always; then verify-run runs read-only for <A> and its
  * reason decides (an unreadable verdict is read once more first): a pass is refused (verify it and move the trusted worktree first);
  * a local error stops, flag or not; option 1 (OPTION_1) prints A UNVERIFIED <A>; any other verdict stops, unless `ownerAgreed` is
- * <A> (the owner's "agree failed <A>"): then A FAILED <A>. Going on needs <T>'s run,
- * named by the ledger's newest line, read now and on <T>.
+ * <A> (the owner's "agree failed <A>"): then A FAILED <A>. Going on needs <T>'s run, named by the ledger's newest line, read now
+ * and on <T>, and <A>'s run_started_at: it prints LIVE FLOOR, the floor step 3 checks the live head against (after the generated of
+ * <T>'s ledger line, at or after <A>'s run_started_at), which verify-run does not reach on every option-1 path.
  */
 async function recover({ run, A, T, runId, env, repoDir, trustedDir, ledger, ownerAgreed, verify, lines, opts }) {
   if (!isCommit(repoDir, A, env)) return { stop: `ERROR: ${A} is not a commit in ${shown(repoDir)}` };
@@ -435,6 +437,11 @@ async function recover({ run, A, T, runId, env, repoDir, trustedDir, ledger, own
   if (anc.why && anc.status === 1) return { stop: `NO APPROVAL: ${A} is not the trusted worktree's commit ${T}, and ${T} is not an ancestor of it: no recovery` };
   if (anc.why) return { stop: `ERROR: git merge-base in ${shown(repoDir)}: ${oneLine(anc.why)}` };
   if (ledger === null) return { stop: `ERROR: ${A} is not the trusted worktree's commit ${T}, and no ledger is named to find <T>'s run` };
+  // The floor of step 3 (docs/RUNBOOK.md): verify-run checks the live head against <A>'s run_started_at only when it reads it, and
+  // option 1 may return before that.
+  if (typeof run.run_started_at !== 'string' || !ISO_TIME.test(run.run_started_at)) {
+    return { stop: `NO APPROVAL: ${label(run)} names no run_started_at, so step 3 has no floor for the live head: stop; the owner decides` };
+  }
   const { verifyRun, newestVerified } = await import('./verify-run.mjs');
   const { retryMs = RETRY_MS, ...test } = verify;
   const check = () => verifyRun({ ...test, runId: run.id, env, repoDir, trustedDir, ledger, first: false, readOnly: true, exceptRun: runId });
@@ -474,6 +481,7 @@ async function recover({ run, A, T, runId, env, repoDir, trustedDir, ledger, own
   if (off) return why(`run ${n.run}: ${off}`);
   if (t.head_sha !== T) return why(`${label(t)}: its commit is ${oneLine(t.head_sha)}, not ${T}`);
   lines.push(`T ${T} from ${label(t)}: https://${HOST}/${REPO}/actions/runs/${t.id}`);
+  lines.push(`LIVE FLOOR the live generated must be after ${n.generated} (the ledger's line of <T>) and at or after ${run.run_started_at} (<A>'s run_started_at)`);
   return {};
 }
 

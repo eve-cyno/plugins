@@ -4,11 +4,12 @@
 // made in this run; the repository, the trusted worktrees and the ledger are temp folders. No network but 127.0.0.1.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import http from 'node:http';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { after, before, describe, test } from 'node:test';
-import { verifyRun } from '../verify-run.mjs';
+import { UPLOAD_STEPS, certFailure, verifyRun } from '../verify-run.mjs';
 import { approvedBase } from '../approved-base.mjs';
 import { indexKeys, pacer, sha256 } from '../lib/indexbuild.mjs';
 import { throwawaySigner } from '../lib/throwaway.mjs';
@@ -139,6 +140,13 @@ const approval = (envs) => ({
 // A job as GitHub lists it: one not concluded is waiting with no step run; one concluded (not skipped) ran its first step. The fourth
 // element of a tuple overrides fields (a job in progress, a job that concluded without running a step).
 const RAN = [{ name: 'Set up job', number: 1, status: 'completed', conclusion: 'success' }];
+// The step of job upload that writes to the mirror (verify-run's UPLOAD_STEPS): read-only, a later upload counts as started only once
+// that step ran. GitHub lists its own "Set up job" step for every job that reached a runner, so that step is no sign of an upload.
+const PUBLISH_UPLOAD = 'Upload to the mirror (create-only archives and catalog, then compare-and-swap of the signature and the head)';
+const RESIGN_UPLOAD = 'Upload the signature and the head (compare-and-swap on the live ETags)';
+const step = (name, number, status, conclusion = null) => ({ name, number, status, conclusion });
+/** The steps of a resign upload job: set up, check out, then its upload step with `status` and `conclusion`. */
+const uploadSteps = (status, conclusion = null) => [...RAN, step("Check out the run's commit", 2, 'completed', 'success'), step(RESIGN_UPLOAD, 3, status, conclusion)];
 const jobs = (runId, list) => [{ total_count: list.length, jobs: list.map(([name, conclusion, attempt = 1, over = {}], i) => ({
   id: runId * 10 + i, run_id: runId, name, status: conclusion === null ? 'waiting' : 'completed', conclusion, run_attempt: attempt,
   steps: conclusion === null || conclusion === 'skipped' ? [] : RAN, ...over,
@@ -173,14 +181,14 @@ function ledgerWith(text) {
 }
 
 /** One verifyRun; every refusal leaves the ledger as it was. */
-async function verify({ spec = {}, objects = live.B.objects, trusted = trustedT, ledger = ledgerWith(`${oldLine()}\n`), first = false, keyFiles = [PUB], now, later = null, hook = null, edge = {} } = {}) {
+async function verify({ spec = {}, objects = live.B.objects, trusted = trustedT, ledger = ledgerWith(`${oldLine()}\n`), first = false, keyFiles = [PUB], now, later = null, hook = null, edge = {}, repoDir = repo } = {}) {
   serve(objects, edge);
   const before = fs.existsSync(ledger) ? fs.readFileSync(ledger, 'utf8') : null;
   const { env, log } = stubEnv(BIN, routes(spec), temps);
   // `later`: the spec the routes take once the live side is first read (a run created while the tool reads the live index).
   if (later) onLive = () => fs.writeFileSync(env.STUB_ROUTES, JSON.stringify(routes({ ...spec, ...later })));
   onRequest = hook;
-  const r = await verifyRun({ runId: spec.run?.id ?? RUN_ID, env, repoDir: repo, trustedDir: trusted, ledger, first, prefix: P, keyFiles, now, pace: pacer(1000, 10) });
+  const r = await verifyRun({ runId: spec.run?.id ?? RUN_ID, env, repoDir, trustedDir: trusted, ledger, first, prefix: P, keyFiles, now, pace: pacer(1000, 10) });
   onLive = null;
   onRequest = null;
   const text = r.lines.join('\n');
@@ -347,7 +355,7 @@ function abRoutes(spec) {
   for (const n of spec.newer ?? []) r[`GET ${R}/actions/runs/${n.run.id}/approvals`] = { stdout: [] };
   return r;
 }
-async function ab({ spec = {}, objects = live.B.objects, trusted = trustedT, ledger = ledgerWith(`${oldLine()}\n`), ownerAgreed = null, keyFiles = [PUB], edge = {}, patch = null, hook = null } = {}) {
+async function ab({ spec = {}, objects = live.B.objects, trusted = trustedT, ledger = ledgerWith(`${oldLine()}\n`), ownerAgreed = null, keyFiles = [PUB], edge = {}, patch = null, hook = null, prefix = P } = {}) {
   serve(objects, edge);
   const before = fs.readFileSync(ledger, 'utf8');
   const head = git(trusted, 'rev-parse', 'HEAD');
@@ -357,7 +365,7 @@ async function ab({ spec = {}, objects = live.B.objects, trusted = trustedT, led
   onRequest = hook;
   let r;
   try {
-    r = await approvedBase({ runId: U_ID, env, repoDir: repo, trustedDir: trusted, ledger, ownerAgreed, verify: { prefix: P, keyFiles, pace: pacer(1000, 10), retryMs: 0 } });
+    r = await approvedBase({ runId: U_ID, env, repoDir: repo, trustedDir: trusted, ledger, ownerAgreed, verify: { prefix, keyFiles, pace: pacer(1000, 10), retryMs: 0 } });
   } finally { onRequest = null; }
   const text = r.lines.join('\n');
   assert.doesNotMatch(text, NAMES_REVIEWER, "the reviewer's login and id are never printed");
@@ -366,6 +374,8 @@ async function ab({ spec = {}, objects = live.B.objects, trusted = trustedT, led
   assert.doesNotMatch(text, /^VERIFIED /m);
   return { ...r, text, calls: log() };
 }
+/** The floor step 3 checks the live head against (RUNBOOK): after <T>'s ledger line and at or after <A>'s run_started_at. */
+const FLOOR = 'LIVE FLOOR the live generated must be after 2026-01-01T00:00:00.000Z (the ledger\'s line of <T>) and at or after 2020-01-01T00:00:00Z (<A>\'s run_started_at)';
 const RANGE_T = () => `Read every change other than the entries/<id>.json files and revoked.json (anything else in entries/ too): https://github.com/eve-cyno/plugins/compare/${TREV}...${CREV}`;
 /** Option 1 or an owner-agreed stop: exit 0, `mark` <A>, the verdict, <T>'s run page, compare <A>...<C> still checked, range <T>...<C>. */
 const goesOn = (r, mark, verdict) => {
@@ -375,6 +385,7 @@ const goesOn = (r, mark, verdict) => {
   assert.ok(v > r.lines.indexOf(`${mark} ${BREV}`), r.text);
   assert.match(r.lines[v], verdict, r.text);
   assert.ok(r.lines.includes(`T ${TREV} from run 4100 (publish.yml, created 2026-12-01T10:00:00Z): https://github.com/eve-cyno/plugins/actions/runs/4100`), r.text);
+  assert.ok(r.lines.includes(FLOOR), r.text);
   assert.ok(r.lines.includes(`compare ${BREV}...${CREV}: ahead`), r.text);
   assert.ok(r.lines.includes(RANGE_T()), r.text);
   assert.ok(!r.text.includes(`compare/${BREV}...${CREV}`), r.text);
@@ -411,9 +422,31 @@ describe('approved-base recovery (verify-run read-only for <A>)', () => {
     stops(await ab({ spec: { run: theRun({ conclusion: 'cancelled' }), jobList: cancelledJobs('cancelled') }, objects: live.MISS.objects }), /live catalog is not/);
     stops(await ab({ spec: { run: theRun({ conclusion: 'cancelled' }), jobList: cancelledJobs('failure') } }), /job verify concluded failure/);
   });
-  test('AB-recover-c-newer: a newer run uploaded before verify-run: A UNVERIFIED', async () => {
-    const spec = { newer: [newerRun([['check', 'success'], ['sign', 'success'], ['upload', 'failure']])] };
+  test('AB-recover-c-newer: a newer run uploaded before verify-run (its upload step ran): A UNVERIFIED', async () => {
+    const spec = { newer: [newerRun([['check', 'success'], ['sign', 'success'], ['upload', 'failure', 1, { steps: uploadSteps('completed', 'failure') }]])] };
     goesOn(await ab({ spec }), 'A UNVERIFIED', /^verify-run FAIL: run 4300 .*is later and has an upload not skipped/);
+  });
+  test('AB-recover-stop-newer-setup: a newer upload that failed before its upload step stops, and the owner decides (no wait)', async () => {
+    const failedIn = (steps) => ({ newer: [newerRun([['check', 'success'], ['sign', 'success'], ['upload', 'failure', 1, { steps }]])] });
+    const setup = [step('Set up job', 1, 'completed', 'failure'), step("Check out the run's commit", 2, 'completed', 'skipped'), step(RESIGN_UPLOAD, 3, 'completed', 'skipped')];
+    const checkout = [...RAN, step("Check out the run's commit", 2, 'completed', 'failure'), step(RESIGN_UPLOAD, 3, 'completed', 'skipped')];
+    const unlisted = [...RAN, step('Set up Node', 3, 'completed', 'failure')];
+    for (const steps of [setup, checkout, unlisted]) {
+      const r = await ab({ spec: failedIn(steps) });
+      stops(r, new RegExp(`run 4300 .*its upload never started \\(status completed, conclusion failure\\).*the owner decides \\(agree failed ${BREV}\\)`));
+      assert.doesNotMatch(r.lines.at(-2), /wait/, r.text);
+    }
+    goesOn(await ab({ spec: failedIn(setup), ownerAgreed: BREV }), 'A FAILED', /its upload never started/);
+  });
+  test('VR-upload-steps: UPLOAD_STEPS names the upload step of job upload in publish.yml and resign.yml, its last step', () => {
+    assert.deepEqual([...UPLOAD_STEPS].sort(), [PUBLISH_UPLOAD, RESIGN_UPLOAD].sort());
+    for (const [file, name] of [['publish.yml', PUBLISH_UPLOAD], ['resign.yml', RESIGN_UPLOAD]]) {
+      const text = fs.readFileSync(path.join(ROOT, '.github', 'workflows', file), 'utf8');
+      const job = text.slice(text.indexOf('\n  upload:\n')).split(/\n {2}[a-z-]+:\n/)[1] ?? text.slice(text.indexOf('\n  upload:\n'));
+      const names = [...job.matchAll(/^ {6}- name: (.+)$/gm)].map((m) => m[1]);
+      assert.equal(names.at(-1), name, file);
+      assert.deepEqual(names.filter((n) => UPLOAD_STEPS.has(n)), [name], file);
+    }
   });
   test('AB-recover-stop-verify-job: a red verify job on a completed run stops', async () => {
     const spec = { run: theRun({ conclusion: 'failure' }), jobList: GOOD_JOBS.map(([n, c]) => [n, n === 'verify' ? 'failure' : c]) };
@@ -483,12 +516,22 @@ describe('approved-base recovery (verify-run read-only for <A>)', () => {
     for (const objects of [live.MISS.objects, live.B.objects]) {
       stops(await ab({ spec: waiting(['upload', null]), objects }), /run 4300 .*upload has not started.*wait for that run/);
     }
-    stops(await ab({ spec: waiting(['upload', null, 1, { status: 'queued' }]) }), /upload has not started/);
-    stops(await ab({ spec: waiting(['upload', 'failure', 1, { steps: [] }]) }), /upload has not started/);
-    stops(await ab({ spec: waiting(['upload', 'cancelled', 1, { steps: [{ name: 'Set up job', number: 1, status: 'completed', conclusion: 'skipped' }] }]) }), /upload has not started/);
+    stops(await ab({ spec: waiting(['upload', null, 1, { status: 'queued' }]) }), /upload has not started.*wait for that run/);
+    // In progress with only its set-up steps run (its upload step still queued): not started yet, a wait.
+    stops(await ab({ spec: waiting(['upload', null, 1, { status: 'in_progress', steps: uploadSteps('queued') }]) }), /upload has not started \(status in_progress, .*wait for that run/);
+    // Completed without its upload step: no wait (it will not start), the owner decides.
+    for (const [conclusion, steps] of [['failure', []], ['cancelled', [step('Set up job', 1, 'completed', 'skipped')]]]) {
+      const r = await ab({ spec: waiting(['upload', conclusion, 1, { steps }]) });
+      stops(r, new RegExp(`its upload never started \\(status completed, conclusion ${conclusion}\\).*the owner decides`));
+      assert.doesNotMatch(r.lines.at(-2), /wait/, r.text);
+    }
+    // A job of the later run that cannot be read may be an upload that started: no wait, the owner decides.
+    const unread = (rs) => { rs[JOBS(4300)] = { stdout: [{ total_count: 3, jobs: [...jobs(4300, [['check', 'success'], ['sign', 'success']])[0].jobs, 'garbage'] }] }; };
+    const r = await ab({ spec: waiting(['upload', 'success', 1, { steps: uploadSteps('completed', 'success') }]), patch: unread });
+    stops(r, /run 4300 .*one of its jobs cannot be read, so its upload may have started: stop; the owner decides \(agree failed /);
   });
   test('AB-recover-c-newer-running: a newer run whose upload is in progress: A UNVERIFIED', async () => {
-    const spec = { newer: [newerRun([['check', 'success'], ['sign', 'success'], ['upload', null, 1, { status: 'in_progress' }]])] };
+    const spec = { newer: [newerRun([['check', 'success'], ['sign', 'success'], ['upload', null, 1, { status: 'in_progress', steps: uploadSteps('in_progress') }]])] };
     goesOn(await ab({ spec }), 'A UNVERIFIED', /^verify-run FAIL: run 4300 .*is later and has an upload/);
   });
   test('AB-recover-api-transient: a 429, a rate-limit 403 or a list read short (N of M) is unreadable: A UNVERIFIED', async () => {
@@ -538,5 +581,66 @@ describe('approved-base recovery (verify-run read-only for <A>)', () => {
   });
   test('VR-cancelled: verify-run itself still fails a run cancelled after its upload', async () => {
     fails(await verify({ spec: { run: theRun({ conclusion: 'cancelled' }), jobList: GOOD_JOBS.map(([n, c]) => [n, n === 'verify' ? 'cancelled' : c]) } }), /job verify concluded cancelled/);
+  });
+  // The vendored reader refuses a redirect as "not reachable", the words of a network error. Read-only, that read is made once more
+  // with no redirect followed: a 3xx or a certificate or TLS error stops; a refused connection or a time-out stays transient.
+  test('AB-recover-stop-redirect: the live head or an archive answers a redirect: stop, with the status', async () => {
+    const away = { status: 302, location: 'https://elsewhere.example.invalid/' };
+    stops(await ab({ edge: { 'v1/index.json': away } }), /^verify-run ERROR: the live index cannot be read now, and a read that follows no redirect got HTTP 302: no passing network error \(index\.json: not reachable .*\)$/);
+    stops(await ab({ edge: { [`v1/archives/${sha(A110)}.zip`]: away } }), new RegExp(`^verify-run ERROR: verify-live could not read the live index now, and a read that follows no redirect got HTTP 302: no passing network error \\(FAIL unreadable .*archives/${sha(A110)}\\.zip: not reachable `));
+  });
+  test('AB-recover-stop-tls: a TLS error on the live index stops, as a certificate error would', async () => {
+    stops(await ab({ prefix: P.replace('http:', 'https:') }), /a read that follows no redirect got a certificate or TLS error \(ERR_SSL_[A-Z_]+\)/);
+  });
+  test('AB-recover-a-refused: a live index that refuses the connection is transient: A UNVERIFIED', async () => {
+    const closed = await new Promise((resolve) => { const s = http.createServer().listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => resolve(port)); }); });
+    goesOn(await ab({ prefix: `http://127.0.0.1:${closed}/v1/` }), 'A UNVERIFIED', /^verify-run ERROR: the live index cannot be read now \(index\.json: not reachable .*\); run again later$/);
+  });
+  test('AB-recover-a-dropped: a read that drops the connection, then a probe that answers 503, stays transient: A UNVERIFIED', async () => {
+    let n = 0;
+    const flaky = http.createServer((req, res) => { if (++n % 2 === 1) { req.socket.destroy(); return; } res.writeHead(503); res.end(); });
+    const port = await new Promise((resolve) => flaky.listen(0, '127.0.0.1', () => resolve(flaky.address().port)));
+    try {
+      goesOn(await ab({ prefix: `http://127.0.0.1:${port}/v1/` }), 'A UNVERIFIED', /^verify-run ERROR: the live index cannot be read now \(index\.json: not reachable .*\); run again later$/);
+      assert.equal(n, 4, 'two reads of the head, each followed by one probe');
+    } finally { await new Promise((resolve) => flaky.close(resolve)); }
+  });
+  test('VR-redirect: verify-run itself (not read-only) makes no extra read and keeps the old ERROR on a redirect', async () => {
+    const at = server.requests.length;
+    const r = await verify({ edge: { 'v1/index.json': { status: 302, location: 'https://elsewhere.example.invalid/' } } });
+    errs(r, /^ERROR: the live index cannot be read now \(index\.json: not reachable \(network error, time-out or a redirect\)\); run again later$/);
+    assert.equal(r.reason, 'unreadable');
+    assert.equal(server.requests.slice(at).filter((q) => q.url === '/v1/index.json').length, 1, 'one read of the head, no probe');
+  });
+  test('VR-cert-failure: a certificate or TLS code is told apart from a network error or a time-out', () => {
+    for (const code of ['CERT_HAS_EXPIRED', 'DEPTH_ZERO_SELF_SIGNED_CERT', 'ERR_TLS_CERT_ALTNAME_INVALID', 'UNABLE_TO_VERIFY_LEAF_SIGNATURE', 'SELF_SIGNED_CERT_IN_CHAIN', 'ERR_SSL_WRONG_VERSION_NUMBER']) {
+      assert.equal(certFailure(code), true, code);
+    }
+    for (const code of ['ECONNREFUSED', 'ECONNRESET', 'UND_ERR_CONNECT_TIMEOUT', 'ERR_TLS_HANDSHAKE_TIMEOUT', 'ENOTFOUND', undefined, null, 42]) {
+      assert.equal(certFailure(code), false, String(code));
+    }
+  });
+  test('VR-local-git: <B> or <T> missing from --repo-dir is a local error, which no --owner-agreed goes past', async () => {
+    const empty = path.join(tempDir('vr-git'), 'empty');
+    fs.mkdirSync(empty);
+    git(empty, 'init', '-q');
+    const noB = await verify({ repoDir: empty });
+    errs(noB, new RegExp(`^ERROR: ${BREV} is not a commit in `));
+    assert.equal(noB.reason, 'local');
+    const shallow = path.join(tempDir('vr-git'), 'shallow');
+    fs.mkdirSync(shallow);
+    git(shallow, 'init', '-q');
+    git(shallow, 'fetch', '-q', '--depth', '1', `file://${repo}`, BREV);
+    const noT = await verify({ repoDir: shallow });
+    errs(noT, new RegExp(`^ERROR: the trusted HEAD ${TREV} is not a commit in `));
+    assert.equal(noT.reason, 'local');
+  });
+  test('AB-recover-no-start: <A>\'s run names no run_started_at (or not an ISO time string), so step 3 has no floor: refused', async () => {
+    for (const started of [null, 'yesterday', ['2020-01-01T00:00:00Z']]) {
+      const r = await ab({ spec: { run: theRun({ run_started_at: started }) }, patch: MIRROR_503 });
+      assert.equal(r.code, 1, r.text);
+      assert.match(r.lines.at(-1), new RegExp(`^NO APPROVAL: run ${RUN_ID} .*names no run_started_at, so step 3 has no floor`), r.text);
+      assert.doesNotMatch(r.text, /^LIVE FLOOR|A UNVERIFIED|^verify-run /m);
+    }
   });
 });

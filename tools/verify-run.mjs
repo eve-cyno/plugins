@@ -19,7 +19,8 @@
 //    as a child process without the gh token, exits 0 and its verdict names the same generated: the head, its Cache-Control and
 //    Date, the catalog and every archive of the live catalog (size, SHA-256 and contents), whatever the trusted worktree last saw;
 //    a read that says nothing about the index (its FAIL unreadable line: another status such as 429 or 503, a network error, a
-//    time-out) is an ERROR, run again later, as a live index that cannot be read in step 4 is;
+//    time-out) is an ERROR, run again later, as a live index that cannot be read in step 4 is (read-only, a read refused as "not
+//    reachable" is made once more with no redirect followed: a 3xx or a certificate or TLS error is no passing network error);
 // 7. the ledger (ruling R11, ~/.local/state/eve-cyno/plugins-verified.tsv; always named with --ledger) is a regular file whose newest
 //    line has a generated older than the live one (no replay of an older verified head); a missing ledger only with --first, which
 //    creates it, and --first with a ledger is refused.
@@ -114,17 +115,28 @@ function verifyLive({ prefix, keyFiles, env }) {
 }
 
 /**
- * Whether an upload job really started: it is in progress, or it completed (not skipped) after running at least one step. A job
- * waiting, queued or pending, or one that concluded without running a step, has not touched the live index.
+ * The step of job upload that writes to the mirror, in publish.yml and in resign.yml (the job's last step; a test reads both
+ * workflows). Every step before it only reads: GitHub's own "Set up job", the checkout, Node, the downloads, the checks.
  */
-const uploadStarted = (j) => j.status === 'in_progress' || (j.status === 'completed' && j.conclusion !== 'skipped'
-  && Array.isArray(j.steps) && j.steps.some((st) => isObj(st) && (st.status === 'in_progress' || (st.status === 'completed' && st.conclusion !== 'skipped'))));
+export const UPLOAD_STEPS = new Set([
+  'Upload to the mirror (create-only archives and catalog, then compare-and-swap of the signature and the head)',
+  'Upload the signature and the head (compare-and-swap on the live ETags)',
+]);
+/**
+ * Whether an upload job really started: its upload step (UPLOAD_STEPS) is in progress or ran (completed, not skipped). A job
+ * waiting, queued or pending, one in progress on its earlier steps, or one that ended before its upload step, has not written to
+ * the live index.
+ */
+const uploadStarted = (j) => Array.isArray(j.steps) && j.steps.some((st) => isObj(st) && UPLOAD_STEPS.has(st.name)
+  && (st.status === 'in_progress' || (st.status === 'completed' && st.conclusion !== 'skipped')));
 
 /**
  * The later-runs check for run `u`: { count } or { why } (a FAIL: a later upload) or { wait } (a FAIL: read-only only, a later
  * upload not started yet) or { error }. The run must be listed itself, so a list that does not reach it cannot hide a later run.
- * `readOnly` (approved-base's recovery): only an upload that really started (uploadStarted) is a newer upload; any later upload not
- * skipped that has not started, or a job that cannot be read, is a wait, and a wait wins over a newer upload.
+ * `readOnly` (approved-base's recovery): only an upload that really started (uploadStarted) is a newer upload; a later upload not
+ * skipped that has not started yet is a wait, one that completed without its upload step (it failed or was cancelled before it)
+ * or a job that cannot be read is a stop the owner decides on (returned as a wait: a FAIL of no option-1 reason), and either wins
+ * over a newer upload.
  */
 async function laterUploads(u, opts, exceptRun = null, readOnly = false) {
   const runs = await listRuns(opts);
@@ -148,7 +160,13 @@ async function laterUploads(u, opts, exceptRun = null, readOnly = false) {
     }
     const idle = ups.find((j) => !isObj(j) || !uploadStarted(j));
     if (idle) {
-      return { wait: `${name} is later and its upload has not started (${isObj(idle) ? `status ${oneLine(idle.status ?? 'none')}, conclusion ${oneLine(idle.conclusion ?? 'none')}` : 'a job that cannot be read'}): wait for that run to end, then run approved-base again` };
+      const owner = `stop; the owner decides (agree failed ${u.head_sha})`;
+      if (!isObj(idle)) return { wait: `${name} is later and one of its jobs cannot be read, so its upload may have started: ${owner}` };
+      const state = `status ${oneLine(idle.status ?? 'none')}, conclusion ${oneLine(idle.conclusion ?? 'none')}`;
+      if (idle.status === 'completed') {
+        return { wait: `${name} is later and its upload never started (${state}): it ended before its upload step ran; ${owner}` };
+      }
+      return { wait: `${name} is later and its upload has not started (${state}): wait for that run to end, then run approved-base again` };
     }
     if (ups.length > 0 && !started) started = { why: `${name} is later and has an upload not skipped (${oneLine(ups[0].conclusion ?? 'not concluded')}): the live index may be its; a run with target test counts too, then verify the next production run instead` };
   }
@@ -157,10 +175,34 @@ async function laterUploads(u, opts, exceptRun = null, readOnly = false) {
 
 /**
  * The reason of a live read that failed without a verdict on what is served: 'unreadable' (a later read may succeed: no answer, a
- * broken transfer, an HTTP 5xx or 429) or 'unclassified' (any other status, a 403 or a 404 included; a redirect is refused by the
- * reader as "not reachable" and cannot be told apart from a network error here).
+ * broken transfer, an HTTP 5xx or 429) or 'unclassified' (any other status, a 403 or a 404 included). The vendored reader refuses
+ * a redirect and a certificate error as "not reachable", the words of a network error: read-only, probeLive tells them apart.
  */
 const transientLive = (why) => (/not reachable|the transfer broke off|HTTP (5[0-9]{2}|429)\b/.test(String(why)) ? 'unreadable' : 'unclassified');
+
+/** Whether the error code `code` of a failed fetch is a certificate or TLS failure (not a time-out, a refused or reset connection). */
+export const certFailure = (code) => typeof code === 'string' && !/TIMEOUT/.test(code)
+  && /^(CERT_|UNABLE_TO_(GET|VERIFY|DECRYPT|DECODE)|DEPTH_ZERO_SELF_SIGNED_CERT$|SELF_SIGNED_CERT_IN_CHAIN$|ERR_TLS_|ERR_SSL_)/.test(code);
+const PROBE_TIMEOUT_MS = 30_000;
+
+/**
+ * Read-only only: the file a "not reachable" read failed on (named in `why`, under `prefix`), read once more following no redirect.
+ * Resolves a note when that read is no passing network error ('HTTP 3xx', a certificate or TLS error) or null (it answered
+ * otherwise, or failed as a network error or a time-out would). The body is never read.
+ */
+async function probeLive(prefix, why, pace) {
+  const m = /(?:^|\s)([A-Za-z0-9._/-]+): not reachable/.exec(why);
+  const name = m && !m[1].startsWith('/') && !m[1].split('/').includes('..') ? m[1] : 'index.json';
+  await pace();
+  try {
+    const res = await fetch(prefix + name, { redirect: 'manual', headers: { 'User-Agent': 'EVE-Cyno-plugins-verify' }, signal: AbortSignal.timeout(PROBE_TIMEOUT_MS) });
+    try { await res.body?.cancel(); } catch { /* the body is not needed */ }
+    return res.status >= 300 && res.status < 400 ? `HTTP ${res.status}` : null;
+  } catch (e) {
+    const code = e?.cause?.code ?? e?.code;
+    return certFailure(code) ? `a certificate or TLS error (${code})` : null;
+  }
+}
 
 /**
  * The checks of the header for run `runId`: { code, lines, reason }. `env`: the environment gh and git run with; `repoDir`: a checkout
@@ -168,11 +210,13 @@ const transientLive = (why) => (/not reachable|the transfer broke off|HTTP (5[0-
  * `first`: the ledger may be missing. `reason` classifies the verdict for approved-base's recovery: 'pass'; 'unreadable' (the API or
  * the live index could not be read now, for a reason a later read may get past: a time-out, a 5xx, a 429, a rate limit, a list read
  * while it changed, a network error); 'cancelled' (the run was cancelled after its upload, so job verify did not run to its end);
- * 'newer-upload' (a later run has an upload not skipped; read-only: one that started); 'local' (a local check: the trusted
- * worktree, the ledger, the keys, git in --repo-dir, the tree of <B>, verify-live that could not run);
- * 'unclassified' (every other FAIL or ERROR). `readOnly` (approved-base only): run every check but write no ledger line and print no
- * move commands; a run cancelled after its upload is reported only once every other check held, and a pass is VERIFIABLE, not
- * VERIFIED; a later upload not started and a run of <A> not ended yet are FAILs that say to wait. `exceptRun`: a later run whose
+ * 'newer-upload' (a later run has an upload not skipped; read-only: one whose upload step started); 'local' (a local check: the
+ * trusted worktree, the ledger, the keys, git in --repo-dir (<B> or <T> not a commit there), the tree of <B>, verify-live that
+ * could not run or refused its arguments); 'unclassified' (every other FAIL or ERROR). `readOnly` (approved-base only): run every
+ * check but write no ledger line and print no move commands; a run cancelled after its upload is reported only once every other
+ * check held, and a pass is VERIFIABLE, not VERIFIED; a later upload not started yet and a run of <A> not ended yet are FAILs that
+ * say to wait, a later upload that ended before its upload step is a FAIL the owner decides on, and a live read refused as "not
+ * reachable" that is a redirect or a certificate or TLS error (probeLive) is an unclassified ERROR. `exceptRun`: a later run whose
  * upload has not concluded yet is no refusal (the run waiting for approved-base's answer).
  * For tests only: `prefix` (a local server), `keyFiles` (throwaway public keys), `now` and `pace`.
  */
@@ -182,6 +226,8 @@ export async function verifyRun({ runId, env, repoDir, trustedDir, ledger, first
   const fail = (why, reason = 'unclassified') => done(1, `FAIL: ${why}`, reason);
   const error = (why, reason = 'unclassified') => done(1, `ERROR: ${why}`, reason);
   const opts = { env };
+  // Read-only: a live read refused as "not reachable" is read once more, so a redirect or a certificate error stops (probeLive).
+  const probed = (why) => (readOnly && /not reachable/.test(why) ? probeLive(prefix, why, pace) : null);
   if (readOnly && first) return error('--first writes a ledger, and a read-only check writes none', 'local');
   if (printableLine(trustedDir) !== trustedDir) return error('the trusted worktree\'s path is not printable ASCII, so the move commands cannot be printed', 'local');
   const t = trustedHead(trustedDir, env);
@@ -244,15 +290,19 @@ export async function verifyRun({ runId, env, repoDir, trustedDir, ledger, first
     if (before) return before;
 
     // 3. Ancestry.
-    if (!isCommit(repoDir, B, env)) return error(`${B} is not a commit in ${oneLine(repoDir)}`);
-    if (!isCommit(repoDir, T, env)) return error(`the trusted HEAD ${T} is not a commit in ${oneLine(repoDir)}`);
+    if (!isCommit(repoDir, B, env)) return error(`${B} is not a commit in ${oneLine(repoDir)}`, 'local');
+    if (!isCommit(repoDir, T, env)) return error(`the trusted HEAD ${T} is not a commit in ${oneLine(repoDir)}`, 'local');
     const anc = git(repoDir, ['merge-base', '--is-ancestor', T, B], env);
     if (anc.why && anc.status === 1) return fail(`the trusted HEAD ${T} is not an ancestor of ${B}`);
     if (anc.why) return error(`git merge-base in ${oneLine(repoDir)}: ${anc.why}`, 'local');
 
     // 4. The live head.
     const l = await readLive({ prefix, keys: ik.keys, pace });
-    if (l.status === 'unreadable') return error(`the live index cannot be read now (${l.why}); run again later`, transientLive(l.why));
+    if (l.status === 'unreadable') {
+      const note = await probed(l.why);
+      if (note) return error(`the live index cannot be read now, and a read that follows no redirect got ${note}: no passing network error (${l.why})`);
+      return error(`the live index cannot be read now (${l.why}); run again later`, transientLive(l.why));
+    }
     if (l.status !== 'ok') return fail(`the live index does not verify: ${l.status === 'missing' ? 'index.json answers 404' : l.why}`);
     const generated = l.head.generated;
     const gen = Date.parse(generated), started = Date.parse(u.run_started_at);
@@ -272,8 +322,12 @@ export async function verifyRun({ runId, env, repoDir, trustedDir, ledger, first
     // 6. verify-live: the head, the catalog and every archive, read again by the trusted worktree's own tool.
     const v = await verifyLive({ prefix, keyFiles, env });
     if (v.why) return error(v.why, 'local');
-    if (v.code === 2) return error(`verify-live refused its arguments: ${v.last}`);
-    if (v.code === 1 && v.last.startsWith('FAIL unreadable ')) return error(`verify-live could not read the live index now (${v.last}); run again later`, transientLive(v.last));
+    if (v.code === 2) return error(`verify-live refused its arguments: ${v.last}`, 'local');
+    if (v.code === 1 && v.last.startsWith('FAIL unreadable ')) {
+      const note = await probed(v.last);
+      if (note) return error(`verify-live could not read the live index now, and a read that follows no redirect got ${note}: no passing network error (${v.last})`);
+      return error(`verify-live could not read the live index now (${v.last}); run again later`, transientLive(v.last));
+    }
     if (v.code !== 0) return fail(`verify-live exited ${v.code}: ${v.last}`);
     if (v.last !== `LIVE VERIFIED ${prefix} generated ${generated}`) return fail(`verify-live read another head than the one checked here: ${v.last}`);
     lines.push(`verify-live: ${v.last}`);
