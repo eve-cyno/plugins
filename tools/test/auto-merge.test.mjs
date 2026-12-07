@@ -122,7 +122,7 @@ const logText = (base) => {
     ...step(['node tools/check.mjs refuse --base "$RUNNER_TEMP/base" --head . --summary "$GITHUB_STEP_SUMMARY"'], ['CHECKS PASSED']),
     'Cleaning up orphan processes',
   ];
-  return `﻿${lines.map((l) => ts() + l).join('\n')}\n`;
+  return `\uFEFF${lines.map((l) => ts() + l).join('\n')}\n`;
 };
 
 const prDoc = (H, o = {}) => ({
@@ -308,6 +308,17 @@ describe('auto-merge.mjs: refusals (OWNER MERGE, exit 3)', () => {
     const r = repo({ head: { entries: [{ ...THIRD, firstParty: true }], files: vendorFiles(D0) } });
     refused(await verdict(r), /^third-party entry dev\.example\.intel$/);
   });
+  test('AM-base-moved-entry: a changed entry that main also changed after the branch point', async () => {
+    const base = { entries: [THIRD, fpEntry([V100])], files: vendorFiles(D0) };
+    const head = { entries: [THIRD, fpEntry([V100], { description: 'Intel on the head.' })], files: vendorFiles(D0) };
+    const later = { entries: [THIRD, fpEntry([V100], { author: 'Someone Else', firstParty: false })], files: vendorFiles(D0) };
+    const r = repo({ base, head, later });
+    refused(await verdict(r), /^entry changed on the base since the branch point dev\.evecyno\.board$/);
+    // the same head on an unmoved base: no such reason
+    const r2 = repo({ base, head });
+    const v2 = await verdict(r2);
+    assert.ok(!v2.reasons.some((x) => /branch point/.test(x)), v2.last);
+  });
   test('AM-revocation: revoked.json changed', async () => {
     const r = repo({ head: { ...NEW_FP, revoked: [{ id: 'dev.example.gone', reason: 'x' }] } });
     refused(await verdict(r), /^revocation$/);
@@ -315,6 +326,13 @@ describe('auto-merge.mjs: refusals (OWNER MERGE, exit 3)', () => {
   test('AM-checks-failed: the checks job did not succeed', async () => {
     const r = repo({ head: NEW_FP });
     refused(await verdict(r, { checks: 'failure' }), /^checks not green on [0-9a-f]{40}/);
+  });
+  test('AM-checks-skipped: a skipped or cancelled checks job (no log) is the reason checks not green, not an error', async () => {
+    const r = repo({ head: NEW_FP });
+    for (const checks of ['skipped', 'cancelled']) {
+      const v = await verdict(r, { checks, drop: ['actions/jobs/12/logs'] });
+      refused(v, new RegExp(`^checks not green on ${r.B} \\(the checks job concluded ${checks}\\)$`));
+    }
   });
   test('AM-checks-old-base: the checks job ran on an older base', async () => {
     const r = repo({ head: NEW_FP });
@@ -375,6 +393,46 @@ describe('auto-merge.mjs: errors and the command line', () => {
     const v = await verdict(r, { pr: { user: 'not an object' } });
     assert.equal(v.code, 1, v.out);
     assert.match(v.last, /^ERROR: /);
+  });
+  test('AM-error-pr-number: a pull request answer with no number or another number', async () => {
+    const r = repo({ head: NEW_FP });
+    for (const number of [undefined, PR + 1, String(PR)]) {
+      const v = await verdict(r, { pr: { number } });
+      assert.equal(v.code, 1, `${JSON.stringify(number)}: ${v.out}`);
+      assert.match(v.last, /^ERROR: .*(number|another pull request)/);
+    }
+  });
+  test('AM-error-blob: a blob git cannot read is an error, never an absent entry', async () => {
+    const r = repo({ head: NEW_FP });
+    const oid = git(r.dir, 'rev-parse', `${r.H}:entries/${FP}.json`);
+    fs.rmSync(path.join(r.dir, '.git', 'objects', oid.slice(0, 2), oid.slice(2)));
+    const v = await verdict(r);
+    assert.equal(v.code, 1, v.out);
+    assert.match(v.last, new RegExp(`^ERROR: .*entries/${FP.replace(/\./g, '\\.')}\\.json`));
+  });
+  test('AM-error-tmp: a temp folder that cannot be made is an error (exit 1)', async () => {
+    const r = repo({ head: NEW_FP });
+    const { env } = stubEnv(BIN, routes(r), temps);
+    const out = [];
+    const saved = process.env.TMPDIR;
+    process.env.TMPDIR = path.join(tempDir('notmp'), 'missing');
+    let code;
+    try {
+      code = await autoMerge(['--pr', String(PR), '--repo-dir', r.dir, '--head', r.H], { env, out: (l) => out.push(l), err: (l) => out.push(l) });
+    } finally {
+      if (saved === undefined) delete process.env.TMPDIR; else process.env.TMPDIR = saved;
+    }
+    SEEN.push(out.join('\n'));
+    assert.equal(code, 1, out.join('\n'));
+    assert.match(out.at(-1), /^ERROR: /);
+  });
+  test('AM-vendor-async: a vendor check that resolves later is awaited', async () => {
+    const r = repo({ head: { entries: [THIRD], files: vendorFiles(D1, 'module.exports = 2;\n') } });
+    const calls = [];
+    const sync = passVendor(calls);
+    const v = await verdict(r, { desktop: true, vendorCheck: (o) => new Promise((res) => setTimeout(() => res(sync(o)), 20)) });
+    assert.equal(v.code, 0, `${v.out}\n${v.err}`);
+    assert.equal(calls.length, 1);
   });
   test('AM-mask: an error text that holds the reviewer\'s login and id prints <login> and <id>', async () => {
     const r = repo({ head: NEW_FP });

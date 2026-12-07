@@ -16,7 +16,8 @@
 //   2. FETCH_HEAD is <H>, main is origin/main (<B>);
 //   3. the scope (merge-scope --merge-base --vendor): ENTRIES-ONLY, or VENDOR-ONLY on <B> itself, with no desktop downgrade and a
 //      passing vendor-host --check of <H>'s tree;
-//   4. every changed entry is first-party at <H> and at the merge base (when it is there); revoked.json is unchanged;
+//   4. every changed entry is first-party at <H> and at the merge base (when it is there), and the same at <B> as at the merge base;
+//      revoked.json is unchanged;
 //   5. the `checks` job of the pull request's newest check run succeeded on <B> (tools/lib/prrun.mjs);
 //   6. the review classes, recomputed with this worktree's check.mjs review on the trees of <B> and <H>: only new, first-party,
 //      maintenance (vendor-only) and wasm (with --wasm-comments and a matching comment for each flagged version);
@@ -65,20 +66,36 @@ function commitOf(dir, rev, env) {
   const oid = r.out.trim();
   return r.code === 0 && HEX40.test(oid) ? oid : null;
 }
-/** The text of the blob at `rev:p` in `dir`, or null when there is none. */
+/**
+ * The id of the blob at `rev:p` in `dir`, or null when the tree of `rev` holds no blob at `p`. Any git failure (an object it cannot
+ * read, a timeout, git not running) throws Stop: only "absent" is null.
+ */
+function blobIdAt(dir, rev, p, env) {
+  const t = git(dir, ['--literal-pathspecs', 'ls-tree', '-z', '--full-tree', '--end-of-options', rev, '--', p], env);
+  if (t.code !== 0) throw new Stop(`git ls-tree of ${rev} at ${shown(p)} failed`);
+  const items = t.out.split('\0').filter(Boolean);
+  if (items.length === 0) return null;
+  const m = items.length === 1 ? /^[0-7]{6} ([a-z]+) ([0-9a-f]{40})\t([^]*)$/.exec(items[0]) : null;
+  if (!m || m[3] !== p) throw new Stop(`git ls-tree of ${rev} at ${shown(p)} gave an answer this tool does not read`);
+  return m[1] === 'blob' ? m[2] : null;
+}
+/** The text of the blob at `rev:p` in `dir`, or null when there is none; any git failure throws Stop (blobIdAt). */
 function blobAt(dir, rev, p, env) {
-  const t = git(dir, ['cat-file', '-t', '--end-of-options', `${rev}:${p}`], env);
-  if (t.code !== 0 || t.out.trim() !== 'blob') return null;
-  const r = git(dir, ['cat-file', 'blob', `${rev}:${p}`], env);
-  return r.code === 0 ? r.out : null;
+  const oid = blobIdAt(dir, rev, p, env);
+  if (oid === null) return null;
+  const r = git(dir, ['cat-file', 'blob', oid], env);
+  if (r.code !== 0) throw new Stop(`git cat-file of ${rev}:${shown(p)} failed`);
+  return r.out;
 }
 const parseJson = (s) => { try { return { value: JSON.parse(s) }; } catch { return null; } };
 
-/** The default vendor check: vendor-host.mjs --check of the tree `root` against a fresh make from desktop commit `rev`. */
+/** The default vendor check: vendor-host.mjs --check of the tree `root` against a fresh make from desktop commit `rev`; resolves { code, stdout }. */
 function runVendorHost({ desktopDir, rev, root, env }) {
-  const r = spawnSync(process.execPath, [path.join(TOOLS, 'vendor-host.mjs'), '--check', '--from', desktopDir, '--rev', rev, '--root', root],
-    { env, encoding: 'utf8', maxBuffer: MAX_BUFFER, timeout: CHILD_TIMEOUT_MS, windowsHide: true });
-  return { code: r.error ? -1 : (r.status ?? -1), stdout: r.stdout ?? '' };
+  return new Promise((resolve) => {
+    execFile(process.execPath, [path.join(TOOLS, 'vendor-host.mjs'), '--check', '--from', desktopDir, '--rev', rev, '--root', root], {
+      env, encoding: 'utf8', maxBuffer: MAX_BUFFER, timeout: CHILD_TIMEOUT_MS, killSignal: 'SIGKILL', windowsHide: true,
+    }, (e, stdout) => resolve({ code: e ? (typeof e.code === 'number' ? e.code : -1) : 0, stdout: stdout ?? '' }));
+  });
 }
 
 /** Runs check.mjs review; resolves { code, stdout } (code -1: it did not run or was killed). */
@@ -150,9 +167,10 @@ export async function autoMerge(argv, { env = process.env, out = (l) => console.
   const stop = (why) => { throw new Stop(why); };
   const reasons = [];
   const reason = (r) => { reasons.push(r); say(`REASON ${r}`); };
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'auto-merge-'));
+  let tmp = null;
 
   try {
+    tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'auto-merge-'));
     // 1. The pull request. The reviewer first, so every later line can be masked.
     const r = await readReviewer('index', { env });
     if (r.error) stop(r.error);
@@ -165,7 +183,7 @@ export async function autoMerge(argv, { env = process.env, out = (l) => console.
       || typeof d.user.login !== 'string' || !isId(d.user.id)) {
       stop(`repos/${REPO}/pulls/${pr}: the answer is not a pull request with state, base, head and user`);
     }
-    if (d.number !== undefined && d.number !== pr) stop(`repos/${REPO}/pulls/${pr}: the answer names another pull request`);
+    if (d.number !== pr) stop(`repos/${REPO}/pulls/${pr}: the answer has no number or names another pull request`);
     if (d.state !== 'open') reason('PR is not open');
     if (d.base.ref !== 'main') reason('PR base is not main');
     if (d.head.sha !== H) reason(`PR head is not ${H}`);
@@ -232,7 +250,8 @@ export async function autoMerge(argv, { env = process.env, out = (l) => console.
       }
     }
 
-    // 4. First party: every changed entry, at <H> and at the merge base.
+    // 4. First party: every changed entry, at <H> and at the merge base; and main has not changed it since the merge base, so the
+    //    merge takes <H>'s entry as checked here.
     for (const f of changed) {
       if (f === 'revoked.json') { reason('revocation'); continue; }
       const m = /^entries\/(.+)\.json$/.exec(f);
@@ -246,6 +265,7 @@ export async function autoMerge(argv, { env = process.env, out = (l) => console.
       const atH = fp(H);
       const atMB = fp(MB);
       if (atH !== true || atMB === false) reason(`third-party entry ${shown(m[1])}`);
+      if (MB !== B && blobIdAt(repoDir, B, f, env) !== blobIdAt(repoDir, MB, f, env)) reason(`entry changed on the base since the branch point ${shown(m[1])}`);
     }
 
     // 5. The checks job on <B>.
@@ -314,7 +334,7 @@ export async function autoMerge(argv, { env = process.env, out = (l) => console.
     say(`ERROR: ${e instanceof Stop ? e.message : `unexpected failure (${e?.message ?? e})`}`);
     return 1;
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    if (tmp) fs.rmSync(tmp, { recursive: true, force: true });
   }
 }
 

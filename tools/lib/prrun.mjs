@@ -19,11 +19,12 @@ const HEX40 = /^[0-9a-f]{40}$/;
 const BASE_LINE = /^base ([0-9a-f]{40}), head ([0-9a-f]{40})$/;
 const STAMP = /^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,9})?Z(?: |$)/;
 const SGR = /\x1b\[[0-9;]*m/g;
-const HEADER = '##[group]Run set -euo pipefail';
-const SCRIPT_MARKS = [
+/** The base-tree step's section header and two of its echoed script lines (a test holds them to .github/workflows/check.yml). */
+export const HEADER = '##[group]Run set -euo pipefail';
+export const SCRIPT_MARKS = Object.freeze([
   'node tools/base-tree.mjs --rev "$base" --out "$RUNNER_TEMP/base"',
   'echo "base $base, head $(git rev-parse HEAD)"',
-];
+]);
 const WORKFLOW_PATH = '.github/workflows/check.yml';
 const CHECKS = 'checks';
 const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -35,7 +36,7 @@ const isId = (v) => Number.isSafeInteger(v) && v > 0;
  */
 export function baseFromLog(text) {
   if (typeof text !== 'string') return { error: 'the log is not text' };
-  const body = text.startsWith('﻿') ? text.slice(1) : text;
+  const body = text.startsWith('\uFEFF') ? text.slice(1) : text;
   if (body === '') return { error: 'the log is empty' };
   const raw = body.split('\n');
   if (raw.at(-1) === '') raw.pop();
@@ -45,6 +46,10 @@ export function baseFromLog(text) {
     if (!m) return { error: `log line ${i + 1} has no timestamp` };
     lines.push(raw[i].slice(m[0].length));
   }
+  // The runner masks a secret's value as *** wherever it appears, a script's group header included; a masked header could hide which
+  // step a section belongs to, so a log with one is not read.
+  const masked = lines.findIndex((l) => l.startsWith('##[group]Run ') && l.includes('***'));
+  if (masked >= 0) return { error: `log line ${masked + 1}: a step header holds *** (a masked value)` };
   const sections = [];
   for (let i = 0; i < lines.length; i++) {
     if (lines[i] !== HEADER) continue;
@@ -82,7 +87,7 @@ function runProblem(r, head) {
 /**
  * The newest check.yml run of head `head` for pull request `pr`: { runId, jobs: { name: conclusion }, base } or { error }. `jobs`
  * holds every job of the run's latest attempt (a conclusion is null while a job is not completed); `base` is the base commit that
- * the `checks` job printed. Never rejects.
+ * the `checks` job printed, or null when that job did not succeed (its log is then not read). Never rejects.
  */
 export async function prRun({ pr, head, env } = {}) {
   if (!isId(pr)) return { error: 'the pull request is not a positive integer' };
@@ -131,6 +136,9 @@ export async function prRun({ pr, head, env } = {}) {
   const jobs = Object.fromEntries(list.items.map((j) => [j.name, j.conclusion]));
   const checks = named[0];
   if (checks.status !== 'completed') return { error: `run ${run.id}: the ${CHECKS} job is ${oneLine(checks.status)}` };
+  // A checks job that did not succeed (skipped, cancelled, failed before its base-tree step) may have no log or no base line; its
+  // conclusion is the answer, and no base is read.
+  if (checks.conclusion !== 'success') return { runId: run.id, jobs, base: null };
 
   const logAt = `repos/${REPO}/actions/jobs/${checks.id}/logs`;
   const g = await runGh(['api', `--hostname=${HOST}`, '--method=GET', '--allow-escape-sequences',

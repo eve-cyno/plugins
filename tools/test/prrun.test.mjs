@@ -5,8 +5,11 @@
 // ESC[36;1m ... ESC[0m.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import path from 'node:path';
 import { after, describe, test } from 'node:test';
-import { baseFromLog, prRun } from '../lib/prrun.mjs';
+import { fileURLToPath } from 'node:url';
+import { HEADER, SCRIPT_MARKS, baseFromLog, prRun } from '../lib/prrun.mjs';
+import { parseYaml } from '../lib/yamlsub.mjs';
 import { makeGhStub, stubEnv } from './ghstub.mjs';
 
 const temps = [];
@@ -59,7 +62,7 @@ const logText = ({ before = [], base = BASE_OUT, later = ['PASS C1 C2 5 entries:
     ...extra,
     'Cleaning up orphan processes',
   ];
-  return `﻿${lines.map((l) => ts() + l).join('\n')}\n`;
+  return `\uFEFF${lines.map((l) => ts() + l).join('\n')}\n`;
 };
 
 const routes = (o = {}) => ({
@@ -193,7 +196,7 @@ describe('prrun.mjs: the check run of a pull request head', () => {
     const noEcho = step(BASE_SCRIPT.slice(0, 4), BASE_OUT);
     assert.match(baseFromLog(logText({ extra: forged })).error, /2 base-tree sections/);
     assert.match(baseFromLog(logText({ before: forged })).error, /2 base-tree sections/);
-    const plain = `﻿${[...step(['npm ci'], ['x']), ...noEcho].map((l) => ts() + l).join('\n')}\n`;
+    const plain = `\uFEFF${[...step(['npm ci'], ['x']), ...noEcho].map((l) => ts() + l).join('\n')}\n`;
     assert.match(baseFromLog(plain).error, /0 base-tree sections/);
     // a group opened inside the section ends it, so a base line after it is not the step's own
     assert.match(baseFromLog(logText({ base: [BASE_OUT[0], '##[group]x', `base ${B}, head ${M}`] })).error, /0 base lines/);
@@ -218,6 +221,40 @@ describe('prrun.mjs: the check run of a pull request head', () => {
     // a log call that gh refuses (escape sequences not allowed) has no output and exit 1
     const r = await call(routes({ [LOG(12)]: { stdout: '', stderr: 'the response contains terminal escape sequences\n', exit: 1 } }));
     assert.match(r.error, /exited 1/);
+  });
+  test('PR-checks-not-success: a skipped, cancelled or failed checks job gives its conclusion and no base, without reading its log', async () => {
+    for (const conclusion of ['skipped', 'cancelled', 'failure', 'timed_out']) {
+      const jobs = [JOBS3[0], job(12, 'checks', { conclusion }), JOBS3[2]];
+      const r = routes({ [JOBS(1001, 1)]: { stdout: [{ total_count: 3, jobs }] } });
+      delete r[LOG(12)];
+      const got = await call(r);
+      assert.equal(got.error, undefined, `${conclusion}: ${got.error}`);
+      assert.equal(got.jobs.checks, conclusion);
+      assert.equal(got.base, null);
+      assert.equal(got.runId, 1001);
+      assert.ok(!got.calls.some((c) => c.at(-1).includes('/logs')), 'the log is not read');
+    }
+  });
+  test('PR-masked-header: a log whose `##[group]Run ` line holds *** (a masked secret) is an error', () => {
+    assert.match(baseFromLog(logText({ extra: step(['echo ***'], ['x']) })).error, /masked/);
+    assert.match(baseFromLog(logText({ before: ['##[group]Run set -euo pipefail ***'] })).error, /masked/);
+    assert.equal(baseFromLog(logText({ later: ['*** in an output line'] })).base, B, 'only the group headers are refused');
+  });
+  test('PR-workflow: the checks job\'s base-tree step in check.yml is the script HEADER and SCRIPT_MARKS look for', () => {
+    const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+    const wf = parseYaml(fs.readFileSync(path.join(root, '.github', 'workflows', 'check.yml'), 'utf8')).value;
+    const steps = wf.jobs.checks.steps.filter((s) => typeof s.run === 'string' && s.run.includes('tools/base-tree.mjs'));
+    assert.equal(steps.length, 1, 'one base-tree step in the checks job');
+    const lines = steps[0].run.split('\n').filter((l) => l !== '');
+    assert.equal(HEADER, `##[group]Run ${lines[0]}`, 'the header is the first script line');
+    for (const m of SCRIPT_MARKS) assert.ok(lines.includes(m), `the script holds the line ${m}`);
+    assert.equal(lines.filter((l) => l.startsWith('echo "base ')).length, 1, 'one base line is printed');
+  });
+  test('PR-ascii: prrun.mjs, auto-merge.mjs and their tests are ASCII (a BOM is written as an escape)', () => {
+    const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
+    for (const f of ['lib/prrun.mjs', 'auto-merge.mjs', 'test/prrun.test.mjs', 'test/auto-merge.test.mjs']) {
+      assert.ok(/^[\x00-\x7f]*$/.test(fs.readFileSync(path.join(root, f), 'utf8')), `${f} is ASCII`);
+    }
   });
   test('PR-args: a pull request that is not a positive integer or a head that is not 40 lower-case hex is an error, with no call', async () => {
     for (const args of [{ pr: 0 }, { pr: '12' }, { pr: 1.5 }, { head: H.toUpperCase() }, { head: H.slice(1) }, { head: undefined }]) {
