@@ -1,0 +1,47 @@
+{
+  "schema": 1,
+  "id": "dev.evecyno.industry",
+  "type": "plugin",
+  "name": "Industry",
+  "author": "EVE-Cyno",
+  "firstParty": true,
+  "summary": "Plans and tracks industry builds: facility bonuses, prices, a job tracker, slots, a timeline and optional assist.",
+  "description": "Industry plans what it takes to build an item, from the blueprint down to minerals, and tracks the build while you run it. A wizard walks through what to build, where (facility profiles with rigs, structure and system bonuses), which blueprints you own or assume, what to build or buy, what comes from your stock and who runs the jobs. The plan lists every job, the buy list with prices from the market hubs and market depth, and the finish estimate. While you build, the Build page follows your running jobs and your stock, marks what is ready to start, and re-plans when something changes. The Jobs page shows the slots per character, a timeline with the critical path, and Assist, off by default, which proposes who should run what; nothing changes until you accept a proposal.\n\nThe numbers come from EVE-Cyno's open industry engine (eve-cyno-data, MIT licence), compiled to WebAssembly, shipped inside the plugin and run on this computer. Its build is public and reproducible (cmd/industry-wasm in that repository).\n\nWhat it never does: it starts, delivers or cancels no job in the game and changes nothing in the game; it has no network access of its own and reaches ESI only through the app; it stores no skills and no copies of your job rows; it shares nothing with other plugins.\n\nPermissions and why:\n- characters (all): plan with each character's skills and slots.\n- ESI skills (required): skill bonuses on time and cost, slots and invention chance. ESI structures (optional): fill in a structure profile by its id; asked only when you use it.\n- storage (20 MB, on this computer): projects, facility profiles and settings.\n- market hubs data: price estimates for the buy list.\n- Assets services (stock, blueprints, industry jobs): what you hold, your blueprints and your running jobs, from the Assets plugin, only while you allow sharing there. The app gives them only to an EVE-Cyno plugin installed from this Marketplace.\n- notifications (optional): job ready and stock-short alerts, asked only when you turn them on.\n\nThis is an early version. Prices are estimates; the engine follows the Static Data Export (build 3682781, 2026-11-10), and a few rules (the Tatara reaction time bonus, the rounding of job time, two rigs on one product) are not yet checked in the game.\n\nEVE Online and all related materials are the property of Fenris Creations. EVE-Cyno is not affiliated with Fenris Creations.",
+  "categories": [
+    "tools"
+  ],
+  "source": "https://github.com/eve-cyno/eve-cyno-data",
+  "versions": [
+    {
+      "version": "0.1.0",
+      "released": "2026-12-07",
+      "changes": "First version, early for testing: the New project wizard, the tracker with re-plan, the slot view, the timeline and optional Assist, on industry engine 2.3.0.",
+      "engines": "^1.32",
+      "permissions": {
+        "characters": "all",
+        "esi": [
+          "esi-skills.read_skills.v1"
+        ],
+        "storage": {
+          "quotaMB": 20
+        },
+        "data": [
+          "market.hubs"
+        ],
+        "services": {
+          "assets.stock": "^1",
+          "assets.industry": "^1"
+        },
+        "optional": {
+          "esi": [
+            "esi-universe.read_structures.v1"
+          ],
+          "notifications": true
+        }
+      },
+      "url": "https://downloads.eve-cyno.dev/plugins/dev.evecyno.industry/0.1.0/dev.evecyno.industry-0.1.0.zip",
+      "sha256": "9a0cc3c425ecae67e91995529560fdcb30ee4bc6dfff81df724b613aae714284",
+      "size": 8644146
+    }
+  ]
+}
