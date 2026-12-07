@@ -40,7 +40,8 @@ describe('check-workflows CLI (RUNBOOK approval step 1)', () => {
   test('CWF-cli-trusted-rules: a clean other checkout passes, a mutated publish.yml fails, whatever its own tools say', async () => {
     const clean = otherCheckout();
     const ok = await cli(['--dir', clean], clean);
-    assert.match(verdict(ok.stdout), /^WORKFLOWS PASS \([0-9]+ rules\)$/, ok.stdout + ok.stderr);
+    assert.match(verdict(ok.stdout), /^WORKFLOWS PASS \(13 rules\)$/, ok.stdout + ok.stderr);
+    assert.match(ok.stdout, /^C-WF13 PASS$/m, 'the rule that pins the wait for the signature ran');
     assert.equal(ok.code, 0, ok.stdout + ok.stderr);
     assert.match(ok.stdout, /^C-WF1 PASS$/m);
     assert.match(ok.stdout, /^C-WF11 PASS$/m, 'the rules that read tools/ and docs ran over the other checkout');

@@ -1,4 +1,4 @@
-// tools/lib/wfrules.mjs: the static rules C-WF1 to C-WF12 over .github/workflows (plan task 1.8, sections 3.4, 4.2, 4.3, 6.4 and 8).
+// tools/lib/wfrules.mjs: the static rules C-WF1 to C-WF13 over .github/workflows (plan task 1.8, sections 3.4, 4.2, 4.3, 6.4 and 8).
 // Each rule takes the loaded workflows and returns its problems, one line each; an empty list is a pass. The workflows are read with
 // the strict subset reader of yamlsub.mjs, so a file this code cannot read the way GitHub does fails every rule. The rules read the
 // files only; they run nothing.
@@ -48,7 +48,7 @@ const VAR_ENV = Object.freeze({ R2_ACCOUNT_ID: 'mirror', R2_BUCKET: 'mirror' });
 const VALUE_CONTEXTS = Object.freeze([['secrets', SECRET_ENV, 'secret'], ['vars', VAR_ENV, 'variable']]
   .map(([ctx, table, kind]) => Object.freeze({ ctx, table, kind, re: new RegExp(`\\b${ctx}\\b(?:\\.([A-Za-z_][A-Za-z0-9_]*))?`, 'gi') })));
 const JOB_ENV = Object.freeze({ 'publish.yml': { sign: 'index', upload: 'mirror' }, 'resign.yml': { sign: 'index', upload: 'mirror' } });
-const ACTIONS_READ = Object.freeze({ 'publish.yml': ['build', 'upload'] });
+const ACTIONS_READ = Object.freeze({ 'publish.yml': ['build', 'upload'], 'resign.yml': ['upload'] });
 const ARTIFACT_DAYS = Object.freeze({ head: '90', signature: '90', catalog: '90', 'archives.json': '35', 'test-key': '35' });
 const SIGN_NEEDS = Object.freeze({ 'publish.yml': 'build', 'resign.yml': 'head' });
 const SIGN_KEYS = ['env', 'environment', 'if', 'needs', 'permissions', 'runs-on', 'steps', 'timeout-minutes'];
@@ -56,7 +56,11 @@ const NO_CODE_RE = /\b(npm|npx|node|aws|corepack|yarn|pnpm)\b/;
 const PIN_RE = /^[A-Za-z0-9-]+\/[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_./-]+)?@[0-9a-f]{40}$/;
 /** A `uses:` line as C-WF2 wants it written: the action, its 40-hex commit and the release tag as a trailing comment. */
 const USES_LINE_RE = /^ *(?:- +)?uses: +([A-Za-z0-9-]+\/[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_./-]+)?)@([0-9a-f]{40}) +# (v[0-9]+\.[0-9]+\.[0-9]+)$/;
-export const UPLOAD_IF = "!cancelled() && needs.build.result == 'success' && ((inputs.target == 'production' && needs.sign.result == 'success') || (inputs.target == 'test' && needs.sign-test.result == 'success'))";
+/**
+ * publish.yml upload's if (C-WF8): build succeeded. Upload no longer needs sign or sign-test, so the approvals of index and mirror are
+ * asked at the same time; its wait step (C-WF13) fails the job unless the run's sign job (sign-test for target test) succeeded.
+ */
+export const UPLOAD_IF = "!cancelled() && needs.build.result == 'success'";
 /** publish.yml verify's if (C-WF12): upload ran and succeeded, whichever of sign and sign-test was skipped. */
 export const VERIFY_IF = "!cancelled() && needs.upload.result == 'success'";
 /** The only runner a job may name (C-WF5): GitHub's hosted Ubuntu 24.04, never a self-hosted machine or a label list. */
@@ -87,11 +91,24 @@ const PIN_HOW = 'a changed sign job needs its new pin in SIGN_STEPS, tools/lib/w
  */
 const RUN_GATES = Object.freeze({ 'resign.yml': ['head'] });
 /**
- * C-WF12: the only job whose if, written exactly as PINNED_IFS pins it, is taken whole instead of term by term: publish.yml upload,
- * whose pin needs sign or sign-test by target inside an ||, never both as top-level terms. Every other pinned if after a job that
- * can be skipped is read term by term like any if.
+ * C-WF13: the wait step of each upload job, right after Set up Node (before npm ci and every download): it reads the run's jobs and
+ * fails the job unless the run's sign job (sign-test for publish.yml target test) succeeded (tools/publish/wait-sign.mjs, which
+ * imports node built-ins and tools/lib/github.mjs only). resign.yml waits 30 minutes, inside its 60-minute upload; publish.yml waits
+ * wait-sign's default 45, inside its 120.
  */
-const WHOLE_IFS = Object.freeze({ 'publish.yml': Object.freeze(['upload']) });
+export const WAIT_STEP_NAME = 'Wait for the signature';
+export const WAIT_RUN = Object.freeze({
+  'publish.yml': 'node tools/publish/wait-sign.mjs --run-id "$GITHUB_RUN_ID" --target "$TARGET"',
+  'resign.yml': 'node tools/publish/wait-sign.mjs --run-id "$GITHUB_RUN_ID" --target "$TARGET" --timeout-min 30',
+});
+const WAIT_ENV = Object.freeze({ GH_TOKEN: '${{ github.token }}' });
+/** C-WF13: the target each upload job, and so its wait step, names: publish.yml's input, resign.yml production only. */
+const UPLOAD_TARGET = Object.freeze({ 'publish.yml': '${{ inputs.target }}', 'resign.yml': 'production' });
+/** C-WF13: the timeouts of sign and upload, so the wait fits in upload and a signature waits no longer than sign may run. */
+const TIMEOUTS = Object.freeze({ 'publish.yml': { sign: '15', upload: '120' }, 'resign.yml': { sign: '15', upload: '60' } });
+/** C-WF13: a status function, in any case: in a step's if it overrides the default success(), so the step runs after a failed wait. */
+const STATUS_FN_RE = /\b(always|failure|cancelled|success)\s*\(/i;
+const isWaitStep = (s) => isMap(s) && s.name === WAIT_STEP_NAME;
 /**
  * The job ifs the rules pin (C-WF8, C-WF10, C-WF12). Each is compared with the value as written, which must be exactly
  * `${{ <pin> }}`: GitHub never trims an if, and any text outside its `${{ }}` makes it a string that is always true (see expr).
@@ -331,7 +348,10 @@ function cwf4(ws) {
  * secret or variable, no read of a whole context (toJSON(secrets), vars.*, an index), no secrets: inherit, nothing outside the jobs,
  * each read found in any case, in every ${{ }} of every parsed key and value (texts, never the raw lines) and in every if written
  * without one (VALUE_CONTEXTS), a read of a whole context named once per expression, cut to SHOWN characters; index only on sign,
- * mirror only on upload; permissions contents: read everywhere, actions: read only on publish.yml's build and upload, nothing writes.
+ * mirror only on upload; permissions contents: read everywhere, actions: read only on publish.yml's build and on the upload of both
+ * signing workflows, where it is required (their wait step reads the run's jobs), nothing writes. In publish.yml and resign.yml a
+ * secret or variable is read only in a step's env, never in a job's env or anywhere else of a job, and never in the wait step
+ * (C-WF13), which runs before the signature is known.
  * Every job runs on runs-on: ubuntu-24.04 itself: no container, no services, no self-hosted runner or label list; no env at
  * workflow level (it would reach every job, the sign jobs included).
  */
@@ -359,6 +379,16 @@ function cwf5(ws) {
       if (env !== undefined && typeof env !== 'string') p.push(`${where(f, id)}: environment must be a plain name`);
       else if (env !== want) p.push(`${where(f, id)}: environment ${env ?? 'none'}, expected ${want ?? 'none'}`);
       if ('secrets' in job) p.push(`${where(f, id)}: passes secrets to a reusable workflow`);
+      if (SIGNING.includes(f)) {
+        // Only a step's env may read one: a job env would reach every step of the job, the wait step and the setup steps included.
+        const stepEnvs = new Set(stepsOf(job).filter((s) => isMap(s) && !isWaitStep(s) && isMap(s.env)).map((s) => s.env));
+        // Each named read once (a read of a whole context is its own problem below, once per expression).
+        const named = (es) => new Set(es.flatMap((e) => VALUE_CONTEXTS.flatMap(({ kind, re }) => [...e.matchAll(re)].filter((m) => m[1] !== undefined).map((m) => `${kind} ${m[1]}`))));
+        for (const r of named([...[...texts(job, stepEnvs)].flatMap(exprs), ...bareIfs(job)])) p.push(`${where(f, id)}: ${r} outside a step's env`);
+        stepsOf(job).forEach((s, k) => {
+          if (isWaitStep(s)) for (const r of named([...texts(s)].flatMap(exprs))) p.push(`${where(f, id, k + 1)}: ${r} in the wait step (it runs before the signature is known)`);
+        });
+      }
       for (const e of [...[...texts(job)].flatMap(exprs), ...bareIfs(job)]) {
         for (const { ctx, table, kind, re } of VALUE_CONTEXTS) {
           let whole = false;
@@ -376,6 +406,7 @@ function cwf5(ws) {
       const actionsOk = (ACTIONS_READ[f] ?? []).includes(id);
       const good = isMap(jp) && jp.contents === 'read' && keys(jp).every((k) => k === 'contents' || (k === 'actions' && actionsOk && jp.actions === 'read'));
       if (!good) p.push(`${where(f, id)}: permissions must be contents: read${actionsOk ? ' (actions: read allowed)' : ''} only, got ${JSON.stringify(jp ?? null)}`);
+      if (SIGNING.includes(f) && id === 'upload' && !(isMap(jp) && jp.actions === 'read')) p.push(`${where(f, id)}: permissions must be contents: read and actions: read (its wait step reads the run's jobs), got ${JSON.stringify(jp ?? null)}`);
     }
     for (const [id, e] of Object.entries(JOB_ENV[f] ?? {})) if (!isMap(jobs[id])) p.push(`${where(f, id)}: missing (the only job with environment ${e})`);
   }
@@ -472,7 +503,7 @@ function cwf7(ws) {
 
 /**
  * C-WF8 (publish.yml): no job that runs for target test names index; sign, sign-test and upload have the ifs PINNED_IFS pins,
- * written exactly, and upload has the plan's needs.
+ * written exactly, and upload needs build only (sign's own needs), so GitHub asks for the index and mirror approvals at once.
  */
 function cwf8(ws) {
   const f = 'publish.yml';
@@ -492,7 +523,7 @@ function cwf8(ws) {
   const st = jobs['sign-test'];
   if (!isMap(st) || 'environment' in st || !hasPinnedIf(f, 'sign-test', st)) p.push(`${where(f, 'sign-test')}: must have no environment and if exactly ${pinText(f, 'sign-test')}`);
   const up = jobs.upload;
-  if (!isMap(up) || !same(listOf(up.needs), ['build', 'sign', 'sign-test'])) p.push(`${where(f, 'upload')}: needs must be exactly [build, sign, sign-test]`);
+  if (!isMap(up) || !same(listOf(up.needs), ['build'])) p.push(`${where(f, 'upload')}: needs must be exactly [build]`);
   if (!hasPinnedIf(f, 'upload', up)) p.push(`${where(f, 'upload')}: if must be exactly ${pinText(f, 'upload')}`);
   return p;
 }
@@ -523,7 +554,10 @@ function cwf9(ws) {
   return p;
 }
 
-/** C-WF10 (resign.yml): upload needs exactly [head, sign] with GitHub's default if; head runs only when check says needed. */
+/**
+ * C-WF10 (resign.yml): upload needs exactly [head] (sign's own needs, so the index and mirror approvals are asked at once) with
+ * GitHub's default if; its wait step (C-WF13) holds it until sign succeeded. head runs only when check says needed.
+ */
 function cwf10(ws) {
   const f = 'resign.yml';
   const w = ws.wf[f];
@@ -533,8 +567,8 @@ function cwf10(ws) {
   const want = ['check', 'head', 'sign', 'upload', 'verify'];
   if (!same(sorted(keys(jobs)), want)) p.push(`${f}: jobs ${keys(jobs).join(', ')}, expected exactly ${want.join(', ')}`);
   const up = jobs.upload;
-  if (!isMap(up) || !same(listOf(up.needs), ['head', 'sign'])) p.push(`${where(f, 'upload')}: needs must be exactly [head, sign]`);
-  if (isMap(up) && 'if' in up) p.push(`${where(f, 'upload')}: if (GitHub's default runs it only when head and sign succeeded)`);
+  if (!isMap(up) || !same(listOf(up.needs), ['head'])) p.push(`${where(f, 'upload')}: needs must be exactly [head]`);
+  if (isMap(up) && 'if' in up) p.push(`${where(f, 'upload')}: if (GitHub's default runs it only when head succeeded)`);
   const head = jobs.head;
   if (!isMap(head) || !same(listOf(head.needs), ['check'])) p.push(`${where(f, 'head')}: needs must be check`);
   if (!hasPinnedIf(f, 'head', head)) p.push(`${where(f, 'head')}: if must be exactly ${pinText(f, 'head')}`);
@@ -696,9 +730,8 @@ function andTerms(e) {
  * gate (RUN_GATES); otherwise its own if is one expression (expr: text outside its `${{ }}` makes it always true), has !cancelled()
  * as a top-level && term, calls no always(), success() or failure() in any case (GitHub reads function names in any case), and has
  * needs.<job>.result == 'success' as a top-level && term for each job it names, so nothing around it (an ||, a second comparison)
- * can make it true without that job's success. Only publish.yml upload's if, written exactly as PINNED_IFS pins it, is not read
- * term by term (WHOLE_IFS): its whole if is the reviewed one (it needs sign or sign-test by target). Every needs names a job of
- * the file. publish.yml verify: needs exactly [upload] and if exactly `${{ VERIFY_IF }}`.
+ * can make it true without that job's success. Every if is read term by term, pinned or not. Every needs names a job of the file.
+ * publish.yml verify: needs exactly [upload] and if exactly `${{ VERIFY_IF }}`.
  */
 function cwf12(ws) {
   const p = [...ws.errors];
@@ -716,7 +749,7 @@ function cwf12(ws) {
         todo.push(...needsOf(n));
       }
       const skippable = [...before].filter((n) => 'if' in jobs[n] && !(RUN_GATES[f] ?? []).includes(n)).sort();
-      if (skippable.length === 0 || ((WHOLE_IFS[f] ?? []).includes(id) && hasPinnedIf(f, id, job))) continue;
+      if (skippable.length === 0) continue;
       if (!('if' in job)) {
         p.push(`${where(f, id)}: no if, so GitHub skips it whenever ${orList(skippable)} is skipped (give it if: \${{ !cancelled() && needs.<job>.result == 'success' }} for each job it needs)`);
         continue;
@@ -739,6 +772,74 @@ function cwf12(ws) {
   return [...new Set(p)];
 }
 
+/** Every env of a workflow that would set a name in a step's environment: the workflow's, each job's and each step's, with its place. */
+function* envsOf(f, w) {
+  if (isMap(w.doc.env)) yield [f, w.doc.env];
+  for (const [id, job] of Object.entries(jobsOf(w))) {
+    if (!isMap(job)) continue;
+    if (isMap(job.env)) yield [where(f, id), job.env];
+    for (const [k, s] of stepsOf(job).entries()) if (isMap(s) && isMap(s.env)) yield [where(f, id, k + 1), s.env];
+  }
+}
+
+/**
+ * C-WF13 (publish.yml, resign.yml; option F, one approval each of index and mirror, asked at the same time): upload needs only
+ * sign's own needs, so it no longer waits for sign, and its own wait step holds it until the run's sign job succeeded.
+ * - No job has a job-level name: wait-sign finds sign by its job id, which GitHub shows as the job's name only without one.
+ * - No env sets GITHUB_RUN_ID (workflow, job or step), so the run the wait reads is GitHub's own.
+ * - upload: needs exactly [<sign's needs>], permissions contents: read and actions: read, env TARGET exactly UPLOAD_TARGET, the
+ *   timeouts TIMEOUTS of sign and upload, no continue-on-error on the job.
+ * - upload's steps: the run-attempt guard, the checkout, Set up Node (setup-node with no env, run or if), then the wait step,
+ *   exactly { name, env: WAIT_ENV, run: WAIT_RUN }: no if, no continue-on-error, nothing else; it is there once. No later step has
+ *   continue-on-error or an if that calls a status function (STATUS_FN_RE), so nothing of upload runs after a failed wait.
+ */
+function cwf13(ws) {
+  const p = [...ws.errors];
+  for (const f of SIGNING) {
+    const w = ws.wf[f];
+    if (!w) { p.push(`${f}: missing`); continue; }
+    const jobs = jobsOf(w);
+    for (const [id, job] of Object.entries(jobs)) if (isMap(job) && 'name' in job) p.push(`${where(f, id)}: a job-level name (wait-sign finds sign by its job id; a name would let another job be shown as sign)`);
+    for (const [at, env] of envsOf(f, w)) for (const k of keys(env)) if (k.toUpperCase() === 'GITHUB_RUN_ID') p.push(`${at}: env sets GITHUB_RUN_ID (the wait reads GitHub's own run)`);
+    for (const [id, want] of Object.entries(TIMEOUTS[f])) {
+      const job = jobs[id];
+      if (!isMap(job) || job['timeout-minutes'] !== want) p.push(`${where(f, id)}: timeout-minutes must be ${want}, got ${JSON.stringify(isMap(job) ? job['timeout-minutes'] ?? null : null)}`);
+    }
+    const up = jobs.upload;
+    if (!isMap(up)) { p.push(`${where(f, 'upload')}: missing`); continue; }
+    if (!same(listOf(up.needs), [SIGN_NEEDS[f]])) p.push(`${where(f, 'upload')}: needs must be exactly [${SIGN_NEEDS[f]}], sign's own needs (got ${JSON.stringify(up.needs ?? null)})`);
+    const jp = up.permissions;
+    if (!isMap(jp) || jp.contents !== 'read' || jp.actions !== 'read') p.push(`${where(f, 'upload')}: permissions must be contents: read and actions: read (the wait step reads the run's jobs)`);
+    const target = isMap(up.env) ? up.env.TARGET : undefined;
+    if (target !== UPLOAD_TARGET[f]) p.push(`${where(f, 'upload')}: env TARGET must be exactly ${JSON.stringify(UPLOAD_TARGET[f])}, got ${JSON.stringify(target ?? null)}`);
+    if ('continue-on-error' in up) p.push(`${where(f, 'upload')}: continue-on-error`);
+    const steps = stepsOf(up);
+    if (!same(steps[0], { ...GUARD_STEP })) p.push(`${where(f, 'upload', 1)}: must be the run-attempt guard (${GUARD_STEP.name})`);
+    if (!isCheckout(steps[1]) || 'env' in steps[1] || 'run' in steps[1] || 'if' in steps[1]) p.push(`${where(f, 'upload', 2)}: must be the checkout, with no env, run or if`);
+    const node = steps[2];
+    if (!isMap(node) || node.name !== 'Set up Node' || typeof node.uses !== 'string' || !node.uses.startsWith('actions/setup-node@')
+      || ['env', 'run', 'if', 'continue-on-error'].some((k) => k in node)) p.push(`${where(f, 'upload', 3)}: must be Set up Node (actions/setup-node, no env, run or if)`);
+    const wait = { name: WAIT_STEP_NAME, env: { ...WAIT_ENV }, run: WAIT_RUN[f] };
+    // yamlsub keeps a plain scalar's text; a block run would end in a line break, so the run is compared with and without one.
+    const s4 = steps[3];
+    const runOk = isMap(s4) && (s4.run === WAIT_RUN[f] || s4.run === `${WAIT_RUN[f]}\n`);
+    if (!isMap(s4) || !same(sorted(keys(s4)), ['env', 'name', 'run']) || s4.name !== wait.name || !same(canon(s4.env), canon(wait.env)) || !runOk) {
+      p.push(`${where(f, 'upload', 4)}: must be exactly the step ${WAIT_STEP_NAME} (env exactly GH_TOKEN: \${{ github.token }}, run exactly ${JSON.stringify(WAIT_RUN[f])}, no if, no continue-on-error), right after Set up Node`);
+    }
+    const waits = steps.filter(isWaitStep).length;
+    if (waits !== 1) p.push(`${where(f, 'upload')}: ${waits} steps named ${WAIT_STEP_NAME}, expected exactly one`);
+    steps.forEach((s, k) => {
+      if (k < 3 || !isMap(s)) return;
+      if ('continue-on-error' in s) p.push(`${where(f, 'upload', k + 1)}: continue-on-error (a failed step, the wait included, must end the job)`);
+      if (k === 3) return;
+      const c = typeof s.if === 'string' ? STATUS_FN_RE.exec(s.if) : null;
+      if (c) p.push(`${where(f, 'upload', k + 1)}: if calls ${c[1]}() (it would run after a failed wait)`);
+      else if ('if' in s && typeof s.if !== 'string') p.push(`${where(f, 'upload', k + 1)}: if is not text`);
+    });
+  }
+  return [...new Set(p)];
+}
+
 export const RULES = Object.freeze({
   'C-WF1': cwf1,
   'C-WF2': cwf2,
@@ -752,4 +853,5 @@ export const RULES = Object.freeze({
   'C-WF10': cwf10,
   'C-WF11': cwf11,
   'C-WF12': cwf12,
+  'C-WF13': cwf13,
 });
