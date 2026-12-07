@@ -20,7 +20,8 @@
 //    Date, the catalog and every archive of the live catalog (size, SHA-256 and contents), whatever the trusted worktree last saw;
 //    a read that says nothing about the index (its FAIL unreadable line: another status such as 429 or 503, a network error, a
 //    time-out) is an ERROR, run again later, as a live index that cannot be read in step 4 is (read-only, a read refused as "not
-//    reachable" is made once more with no redirect followed: a 3xx or a certificate or TLS error is no passing network error);
+//    reachable" is made once more with no redirect followed: a status other than 2xx, 5xx or 429 (a 3xx, a 403 or a 404 included)
+//    or a certificate or TLS error is no passing network error);
 // 7. the ledger (ruling R11, ~/.local/state/eve-cyno/plugins-verified.tsv; always named with --ledger) is a regular file whose newest
 //    line has a generated older than the live one (no replay of an older verified head); a missing ledger only with --first, which
 //    creates it, and --first with a ledger is refused.
@@ -187,8 +188,9 @@ const PROBE_TIMEOUT_MS = 30_000;
 
 /**
  * Read-only only: the file a "not reachable" read failed on (named in `why`, under `prefix`), read once more following no redirect.
- * Resolves a note when that read is no passing network error ('HTTP 3xx', a certificate or TLS error) or null (it answered
- * otherwise, or failed as a network error or a time-out would). The body is never read.
+ * Resolves a note when that read is no passing network error ('HTTP <status>' for any status but 2xx, 5xx or 429: a redirect, a
+ * 403 or a 404 included; a certificate or TLS error) or null (it answered 2xx, 5xx or 429, or failed as a network error or a
+ * time-out would). The body is never read.
  */
 async function probeLive(prefix, why, pace) {
   const m = /(?:^|\s)([A-Za-z0-9._/-]+): not reachable/.exec(why);
@@ -197,7 +199,8 @@ async function probeLive(prefix, why, pace) {
   try {
     const res = await fetch(prefix + name, { redirect: 'manual', headers: { 'User-Agent': 'EVE-Cyno-plugins-verify' }, signal: AbortSignal.timeout(PROBE_TIMEOUT_MS) });
     try { await res.body?.cancel(); } catch { /* the body is not needed */ }
-    return res.status >= 300 && res.status < 400 ? `HTTP ${res.status}` : null;
+    const passing = (res.status >= 200 && res.status < 300) || (res.status >= 500 && res.status < 600) || res.status === 429;
+    return passing ? null : `HTTP ${res.status}`;
   } catch (e) {
     const code = e?.cause?.code ?? e?.code;
     return certFailure(code) ? `a certificate or TLS error (${code})` : null;
@@ -216,7 +219,7 @@ async function probeLive(prefix, why, pace) {
  * check but write no ledger line and print no move commands; a run cancelled after its upload is reported only once every other
  * check held, and a pass is VERIFIABLE, not VERIFIED; a later upload not started yet and a run of <A> not ended yet are FAILs that
  * say to wait, a later upload that ended before its upload step is a FAIL the owner decides on, and a live read refused as "not
- * reachable" that is a redirect or a certificate or TLS error (probeLive) is an unclassified ERROR. `exceptRun`: a later run whose
+ * reachable" that answers a status other than 2xx, 5xx or 429 or is a certificate or TLS error (probeLive) is an unclassified ERROR. `exceptRun`: a later run whose
  * upload has not concluded yet is no refusal (the run waiting for approved-base's answer).
  * For tests only: `prefix` (a local server), `keyFiles` (throwaway public keys), `now` and `pace`.
  */
@@ -226,7 +229,7 @@ export async function verifyRun({ runId, env, repoDir, trustedDir, ledger, first
   const fail = (why, reason = 'unclassified') => done(1, `FAIL: ${why}`, reason);
   const error = (why, reason = 'unclassified') => done(1, `ERROR: ${why}`, reason);
   const opts = { env };
-  // Read-only: a live read refused as "not reachable" is read once more, so a redirect or a certificate error stops (probeLive).
+  // Read-only: a live read refused as "not reachable" is read once more, so a status other than 2xx, 5xx or 429 (a redirect, a 403, a 404) or a certificate error stops (probeLive).
   const probed = (why) => (readOnly && /not reachable/.test(why) ? probeLive(prefix, why, pace) : null);
   if (readOnly && first) return error('--first writes a ledger, and a read-only check writes none', 'local');
   if (printableLine(trustedDir) !== trustedDir) return error('the trusted worktree\'s path is not printable ASCII, so the move commands cannot be printed', 'local');

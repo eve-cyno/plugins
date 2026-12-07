@@ -583,7 +583,8 @@ describe('approved-base recovery (verify-run read-only for <A>)', () => {
     fails(await verify({ spec: { run: theRun({ conclusion: 'cancelled' }), jobList: GOOD_JOBS.map(([n, c]) => [n, n === 'verify' ? 'cancelled' : c]) } }), /job verify concluded cancelled/);
   });
   // The vendored reader refuses a redirect as "not reachable", the words of a network error. Read-only, that read is made once more
-  // with no redirect followed: a 3xx or a certificate or TLS error stops; a refused connection or a time-out stays transient.
+  // with no redirect followed: a status other than 2xx, 5xx or 429 (a 3xx, a 403, a 404) or a certificate or TLS error stops; a
+  // refused connection, a time-out, a 5xx or a 429 stays transient.
   test('AB-recover-stop-redirect: the live head or an archive answers a redirect: stop, with the status', async () => {
     const away = { status: 302, location: 'https://elsewhere.example.invalid/' };
     stops(await ab({ edge: { 'v1/index.json': away } }), /^verify-run ERROR: the live index cannot be read now, and a read that follows no redirect got HTTP 302: no passing network error \(index\.json: not reachable .*\)$/);
@@ -604,6 +605,23 @@ describe('approved-base recovery (verify-run read-only for <A>)', () => {
       goesOn(await ab({ prefix: `http://127.0.0.1:${port}/v1/` }), 'A UNVERIFIED', /^verify-run ERROR: the live index cannot be read now \(index\.json: not reachable .*\); run again later$/);
       assert.equal(n, 4, 'two reads of the head, each followed by one probe');
     } finally { await new Promise((resolve) => flaky.close(resolve)); }
+  });
+  /** A live edge that drops every odd request (the read) and answers `status` to every even one (the probe). */
+  const dropThen = async (status, run) => {
+    let n = 0;
+    const edge = http.createServer((req, res) => { if (++n % 2 === 1) { req.socket.destroy(); return; } res.writeHead(status); res.end(); });
+    const port = await new Promise((resolve) => edge.listen(0, '127.0.0.1', () => resolve(edge.address().port)));
+    try { return await run(`http://127.0.0.1:${port}/v1/`); } finally { await new Promise((resolve) => edge.close(resolve)); }
+  };
+  test('AB-recover-stop-4xx: a dropped read whose probe answers 403 or 404 (any status but 2xx, 5xx or 429) stops, with the status', async () => {
+    for (const status of [403, 404]) {
+      await dropThen(status, async (prefix) => stops(await ab({ prefix }), new RegExp(`^verify-run ERROR: the live index cannot be read now, and a read that follows no redirect got HTTP ${status}: no passing network error \\(index\\.json: not reachable .*\\)$`)));
+    }
+  });
+  test('AB-recover-a-429: a dropped read whose probe answers 429 or 500 stays transient: A UNVERIFIED', async () => {
+    for (const status of [429, 500]) {
+      await dropThen(status, async (prefix) => goesOn(await ab({ prefix }), 'A UNVERIFIED', /^verify-run ERROR: the live index cannot be read now \(index\.json: not reachable .*\); run again later$/));
+    }
   });
   test('VR-redirect: verify-run itself (not read-only) makes no extra read and keeps the old ERROR on a redirect', async () => {
     const at = server.requests.length;
@@ -637,10 +655,12 @@ describe('approved-base recovery (verify-run read-only for <A>)', () => {
   });
   test('AB-recover-no-start: <A>\'s run names no run_started_at (or not an ISO time string), so step 3 has no floor: refused', async () => {
     for (const started of [null, 'yesterday', ['2020-01-01T00:00:00Z']]) {
-      const r = await ab({ spec: { run: theRun({ run_started_at: started }) }, patch: MIRROR_503 });
-      assert.equal(r.code, 1, r.text);
-      assert.match(r.lines.at(-1), new RegExp(`^NO APPROVAL: run ${RUN_ID} .*names no run_started_at, so step 3 has no floor`), r.text);
-      assert.doesNotMatch(r.text, /^LIVE FLOOR|A UNVERIFIED|^verify-run /m);
+      for (const ownerAgreed of [null, BREV]) {
+        const r = await ab({ spec: { run: theRun({ run_started_at: started }) }, patch: MIRROR_503, ownerAgreed });
+        assert.equal(r.code, 1, r.text);
+        assert.match(r.lines.at(-1), new RegExp(`^NO APPROVAL: run ${RUN_ID} .*names no run_started_at, so step 3 has no floor for the live head: stop; no --owner-agreed value goes past it$`), r.text);
+        assert.doesNotMatch(r.text, /^LIVE FLOOR|A UNVERIFIED|A FAILED|^verify-run /m);
+      }
     }
   });
 });

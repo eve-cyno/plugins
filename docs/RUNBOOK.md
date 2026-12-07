@@ -403,8 +403,8 @@ run page).
      the mirror) is in progress or ran: a job that is in progress but still in its setup or checkout steps has not started;
    - stops on every other verdict (a red `verify` job on a completed run, a live head that does not verify with the pinned key or
      is not the run's, a live catalog that is not `<A>`'s, a replay, a missing `mirror` approval, any other failed read: a 404, a
-     403 that is no rate limit, a `gh` network error with no HTTP status, a redirect or a certificate or TLS error on the live
-     index (verify-run reads it once more without following a redirect to tell these from a passing network error), an answer of
+     403 that is no rate limit, a `gh` network error with no HTTP status, a redirect, a 403, a 404 or any other status but 2xx, 5xx or 429, or a certificate or TLS
+     error on the live index (verify-run reads it once more without following a redirect to tell these from a passing network error), an answer of
      another shape, anything unclassified): `NO APPROVAL` with the reason. A newer run whose `upload` is not skipped but has not
      started, and `<A>`'s own run while it is still running (or cancelled before its `verify` job is listed), stop with "wait for
      the run": run the tool again once that run has ended. A newer run whose `upload` job ended before its upload step ran (it
@@ -1089,6 +1089,8 @@ Found in review, accepted, and named here so nobody counts on more than the tool
   request review flagged it when the version was added.
 - SemVer case: `1.0.0-RC.1` and `1.0.0-rc.1` are two versions of one id and may collide on a case-insensitive filesystem (the
   installer's folder keys). Carried to the desktop.
+- An edge that redirects (or refuses) only some requests can answer verify-run's second read (the probe) with a 2xx, 5xx or 429, so
+  a live read refused as "not reachable" can still be classed as transient (`unreadable`) and the recovery goes on without the owner.
 - The parent check does not bind who authored `<H>`; step 1.5 (`git merge --no-ff <H>`) covers it.
 - A file without a final newline gets `\n` added by `yamlsub`: a false refusal only.
 - A write-access re-run of a run of this repository started by another event, with a successful `sign` in attempt 2, is an `ERROR` in

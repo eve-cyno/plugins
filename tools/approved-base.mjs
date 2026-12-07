@@ -464,7 +464,7 @@ async function recover({ run, A, T, runId, env, repoDir, trustedDir, ledger, own
   // The floor of step 3 (docs/RUNBOOK.md): verify-run checks the live head against <A>'s run_started_at only when it reads it, and
   // option 1 may return before that.
   if (typeof run.run_started_at !== 'string' || !ISO_TIME.test(run.run_started_at)) {
-    return { stop: `NO APPROVAL: ${label(run)} names no run_started_at, so step 3 has no floor for the live head: stop; the owner decides` };
+    return { stop: `NO APPROVAL: ${label(run)} names no run_started_at, so step 3 has no floor for the live head: stop; no --owner-agreed value goes past it` };
   }
   const { verifyRun, newestVerified } = await import('./verify-run.mjs');
   const { retryMs = RETRY_MS, ...test } = verify;
