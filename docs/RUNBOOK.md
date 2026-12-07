@@ -349,8 +349,8 @@ run page).
    ```
 
    It reads the reviewer from environment `index`, and prints `<B>`, one `skip` line per newer run with the reason, `<A>` with its
-   run, `A MATCHES TRUSTED HEAD` (`<A>` must be the trusted worktree's commit `<T>`; otherwise `NO APPROVAL` before the compare
-   request), the compare status and the compare link. With `--repo-dir` it then reads `<A>...<B>` in the checkout and prints a
+   run, `A MATCHES TRUSTED HEAD` (`<A>` must be the trusted worktree's commit `<T>`; otherwise, with `--repo-dir`, the recovery
+   below decides before the compare request, and without it `NO APPROVAL`), the compare status and the compare link. With `--repo-dir` it then reads `<A>...<B>` in the checkout and prints a
    `NOTE` line naming the changed entries that are not `firstParty: true` at `<B>`, then exactly one `RANGE` line (step 5):
    `RANGE ENTRIES-ONLY`, `RANGE VENDOR <D>`, `RANGE OWNER <names>` or `RANGE REFUSED vendor+<tool>` (`NO APPROVAL`). A fork can change `publish.yml` to run on `pull_request` and name its branch `main`. Its
    run then has the path and branch of a run of `main`. A run of another head repository is skipped before its approvals and jobs are
@@ -381,12 +381,19 @@ run page).
    uploaded but never passes verify-run would block every later publish. With `--repo-dir`, `approved-base.mjs` then:
    - refuses, always (with or without `--owner-agreed`), when `<T>` is not an ancestor of `<A>`;
    - runs verify-run's checks for `<A>` read-only (no ledger line, nothing moved) and prints its verdict as a `verify-run ` line;
+     a verdict that the API or the live index cannot be read is read once more, 30 s later, and the second verdict counts;
    - refuses when verify-run would pass (run it and move the trusted worktree to `<A>` first);
-   - goes on, with `A UNVERIFIED <A>`, only when the API or the live index cannot be read (`ERROR`), when `<A>`'s run was cancelled
-     after its upload, or when a newer run uploaded before verify-run ran (option 1);
+   - refuses on a local `ERROR` (the trusted worktree, the ledger, the keys, git in the checkout, verify-live that could not run),
+     with or without `--owner-agreed`: fix it and run again;
+   - goes on, with `A UNVERIFIED <A>`, only when the API or the live index cannot be read for a reason a later read may get past
+     (`ERROR`: a time-out, a network error, an HTTP 5xx, a 429, a 403 that names a rate limit, a list that changed while it was
+     read), when `<A>`'s run was cancelled after its upload, or when a newer run's `upload` job started (in progress, or concluded
+     after running a step) before verify-run ran (option 1);
    - stops on every other verdict (a red `verify` job on a completed run, a live head that does not verify with the pinned key or
-     is not the run's, a live catalog that is not `<A>`'s, a replay, a missing `mirror` approval, a local `ERROR`, anything
-     unclassified): `NO APPROVAL` with the reason. A stop means the coordinator asks the owner before any new dispatch. The owner
+     is not the run's, a live catalog that is not `<A>`'s, a replay, a missing `mirror` approval, any other failed read: a 404, a
+     403 that is no rate limit, an answer of another shape, anything unclassified): `NO APPROVAL` with the reason. A newer run whose
+     `upload` is not skipped but has not started, and `<A>`'s own run while it is still running (or cancelled before its `verify`
+     job is listed), stop with "wait for the run": run the tool again once that run has ended. A stop means the coordinator asks the owner before any new dispatch. The owner
      reads the verdict line and, to go on from that run, types `agree failed <A 40-hex>` in the coordinator's chat; the coordinator
      then runs the tool again with `--owner-agreed <A 40-hex>`, which prints `A FAILED <A>`. The flag must name the current `<A>`
      exactly (else `NO APPROVAL`), covers that run's approval only, is never kept or reused, and changes nothing outside a stop.
@@ -411,7 +418,11 @@ run page).
    `~/.local/state/eve-cyno/plugins-verified.tsv` (`VERIFIED run <id> commit <B> generated <iso> head-sha256 <hex>`, one line per
    verified production run, written only by `tools/verify-run.mjs`, "Publishing" step 4), and that line's commit with `<A>`.
    **No approval** when: the live `generated` is older than the ledger's newest (an older verified head was replayed); the live
-   `generated` is on no ledger line (until it is understood); or the ledger's newest line does not name `<A>`'s commit. Before the
+   `generated` is on no ledger line (until it is understood); or the ledger's newest line does not name `<A>`'s commit. In the
+   recovery of step 2 (`A UNVERIFIED <A>` or `A FAILED <A>`) the live head is `<A>`'s or a newer run's and was never verified, so
+   the last two rules read instead: the ledger's newest line must name `<T>`'s commit, and the live `generated` must be newer than
+   that line's (else no approval: a replay); the approval message names that `generated` as unverified, beside verify-run's verdict
+   line. The normal path is unchanged. Before the
    ledger's first line (written by the first verify-run after the rollout, with `--first`), the live `generated` must equal the one
    in the run summary of `<A>`'s run. The ledger is on the workstation and agent-writable ("Known residuals"). The Discord head log
    of the uptime Worker stays as a notice, not a gate: only a repair run is checked against it (step 6).
@@ -454,7 +465,8 @@ run page).
 
    A file list that differs from the `RANGE` line, or anything unexpected: no approval.
    When `<A>...<B>` changes `vendor/` and also `tools/vendor-host.mjs`, `tools/base-tree.mjs`, `tools/lib/basetree.mjs` or
-   `tools/lib/gitsafe.mjs`: no approval, whatever the check prints (step 0.2); the tool change must first reach `<A>` through an
+   `tools/lib/gitsafe.mjs`: no approval, whatever the check prints (step 0.2); the tool change must first reach the start of the range
+   (`<A>`, or `<T>` in the recovery of step 2) through an
    approved run whose `sign` and `upload` succeeded, and the `vendor/` change comes in a later run. Merge order: the tool change
    merges first and is published first (approved, `sign` and `upload` succeeded); a pull request holding both is never merged. Once both are on `main`, no run can be approved
    (a run at `main`'s head builds, but the check refuses it; a build refuses a run at the in-between commit), so the way out is a revert of the `vendor/` change through a pull request.

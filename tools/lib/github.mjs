@@ -1,8 +1,11 @@
 // tools/lib/github.mjs: the GitHub REST reads of check-envs.mjs and approved-base.mjs, through the gh CLI with a fixed argument list
 // and no shell. The repository is always eve-cyno/plugins and the host always github.com (an argument, never the environment); gh
-// brings its own login, which this code never reads. Every failure is an { error }, never an exception and never a guessed value;
-// getJson and getAll mark theirs unreadable: true (the API could not be read: no answer, a status that is not 2xx, a 404 included, or
-// an answer of another shape), which verify-run reports as an ERROR and approved-base's recovery reads as option 1.
+// brings its own login, which this code never reads. Every failure is an { error }, never an exception and never a guessed value.
+// getJson and getAll mark a failure unreadable: true only when it says nothing about the answer and a later read may succeed: gh did
+// not finish in time, GitHub answered 5xx, 429 or a 403 that names a rate limit, or getAll's pages raced (they disagree on
+// total_count, an item was read twice, fewer items than total_count). verify-run reports those as an ERROR, read by approved-base's
+// recovery as option 1. Every other failure (a 404, another status, no HTTP status at all, an answer of another shape) has no flag,
+// so the recovery stops on it.
 import { execFile } from 'node:child_process';
 
 export const REPO = 'eve-cyno/plugins';
@@ -47,12 +50,22 @@ export function runGh(args, { env = process.env, timeoutMs = TIMEOUT_MS, encodin
   });
 }
 
+/**
+ * A failed gh run that a later read may get past: { error, unreadable } with unreadable true only for a time-out, an HTTP 5xx, a 429
+ * or a 403 that names a rate limit (gh writes `(HTTP <status>)` on stderr).
+ */
+function ghFailure(endpoint, r) {
+  if (r.error) return { error: `${endpoint}: ${r.error}`, unreadable: /^gh did not finish within /.test(r.error) };
+  const err = String(r.stderr ?? '');
+  const unreadable = /\(HTTP (5[0-9]{2}|429)\)/.test(err) || (/\(HTTP 403\)/.test(err) && /rate limit/i.test(err));
+  return { error: `${endpoint}: gh api exited ${r.code}: ${oneLine(r.stderr)}`, unreadable };
+}
+
 /** GET one endpoint: { value } (its JSON) or { error }. */
 export async function getJson(endpoint, opts) {
   const r = await runGh(['api', `--hostname=${HOST}`, '--method=GET', ...HEADERS, endpoint], opts);
-  if (r.error) return { error: `${endpoint}: ${r.error}`, unreadable: true };
-  if (r.code !== 0) return { error: `${endpoint}: gh api exited ${r.code}: ${oneLine(r.stderr)}`, unreadable: true };
-  try { return { value: JSON.parse(r.stdout) }; } catch { return { error: `${endpoint}: the answer is not one JSON value`, unreadable: true }; }
+  if (r.error || r.code !== 0) return ghFailure(endpoint, r);
+  try { return { value: JSON.parse(r.stdout) }; } catch { return { error: `${endpoint}: the answer is not one JSON value` }; }
 }
 
 /**
@@ -73,15 +86,14 @@ export async function getBytes(endpoint, opts) {
  */
 export async function getAll(endpoint, key, opts) {
   const r = await runGh(['api', `--hostname=${HOST}`, '--method=GET', ...HEADERS, '--paginate', '--slurp', endpoint], opts);
-  if (r.error) return { error: `${endpoint}: ${r.error}`, unreadable: true };
-  if (r.code !== 0) return { error: `${endpoint}: gh api exited ${r.code}: ${oneLine(r.stderr)}`, unreadable: true };
+  if (r.error || r.code !== 0) return ghFailure(endpoint, r);
   let pages;
-  try { pages = JSON.parse(r.stdout); } catch { return { error: `${endpoint}: the answer is not one JSON value`, unreadable: true }; }
-  if (!Array.isArray(pages) || pages.length === 0) return { error: `${endpoint}: no pages`, unreadable: true };
+  try { pages = JSON.parse(r.stdout); } catch { return { error: `${endpoint}: the answer is not one JSON value` }; }
+  if (!Array.isArray(pages) || pages.length === 0) return { error: `${endpoint}: no pages` };
   const items = [];
   let total = null;
   for (const p of pages) {
-    if (!isObj(p) || !Number.isSafeInteger(p.total_count) || !Array.isArray(p[key])) return { error: `${endpoint}: a page is not { total_count, ${key} }`, unreadable: true };
+    if (!isObj(p) || !Number.isSafeInteger(p.total_count) || !Array.isArray(p[key])) return { error: `${endpoint}: a page is not { total_count, ${key} }` };
     if (total !== null && p.total_count !== total) return { error: `${endpoint}: the pages disagree on total_count; the list is incomplete`, unreadable: true };
     total = p.total_count;
     items.push(...p[key]);

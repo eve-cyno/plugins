@@ -22,10 +22,14 @@ describe('github.mjs', () => {
     for (const a of ['--paginate', '--slurp', '--hostname=github.com', '--method=GET']) assert.ok(r.calls[0].includes(a), a);
   });
   test('GH-all-disagree: pages that disagree on total_count fail', async () => {
-    assert.match((await pages([{ total_count: 3, items: [{ id: 1 }, { id: 2 }] }, { total_count: 2, items: [{ id: 3 }] }])).error, /disagree.*incomplete/);
+    const r = await pages([{ total_count: 3, items: [{ id: 1 }, { id: 2 }] }, { total_count: 2, items: [{ id: 3 }] }]);
+    assert.match(r.error, /disagree.*incomplete/);
+    assert.equal(r.unreadable, true, 'pages that raced may read whole later');
   });
   test('GH-all-twice: an item read twice fails', async () => {
-    assert.match((await pages([{ total_count: 2, items: [{ id: 1 }] }, { total_count: 2, items: [{ id: 1 }] }])).error, /read twice/);
+    const r = await pages([{ total_count: 2, items: [{ id: 1 }] }, { total_count: 2, items: [{ id: 1 }] }]);
+    assert.match(r.error, /read twice/);
+    assert.equal(r.unreadable, true, 'pages that raced may read whole later');
   });
   test('GH-all-short: fewer items than total_count fail', async () => {
     assert.match((await pages([{ total_count: 3, items: [{ id: 1 }] }])).error, /1 of 3 items read; the list is incomplete/);
@@ -40,7 +44,15 @@ describe('github.mjs', () => {
     assert.match((await getJson('user', { env })).error, /^user: gh api exited 1: gh: Bad credentials/);
   });
   test('GH-no-gh: no gh on PATH is an error, not a throw', async () => {
-    assert.match((await getJson('user', { env: { PATH: '/nonexistent' } })).error, /gh not found/);
+    const r = await getJson('user', { env: { PATH: '/nonexistent' } });
+    assert.match(r.error, /gh not found/);
+    assert.equal(r.unreadable, false, 'a missing gh is not a read a later try may get past');
+  });
+  test('GH-timeout: gh that does not finish in time is an error marked unreadable', async () => {
+    const { env } = stubEnv(BIN, { 'GET user': { stdout: { id: 1 } } }, temps);
+    const r = await getJson('user', { env, timeoutMs: 1 });
+    assert.match(r.error, /^user: gh did not finish within 1 ms$/);
+    assert.equal(r.unreadable, true);
   });
   test('GH-http: one answer parses; a missing blank line, a nameless header or a second answer fails', () => {
     const r = parseHttp('HTTP/2.0 403 Forbidden\r\nX-Ratelimit-Remaining: 9\r\nX-A: 1\r\nx-a: 2\r\n\r\n{"message":"m"}');

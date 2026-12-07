@@ -136,7 +136,13 @@ const approval = (envs) => ({
   environments: envs.map((name, i) => ({ id: i + 1, node_id: `EN_${name}`, name })), state: 'approved', comment: '',
   user: { login: REVIEWER.login, id: REVIEWER.id, type: 'User' },
 });
-const jobs = (runId, list) => [{ total_count: list.length, jobs: list.map(([name, conclusion, attempt = 1], i) => ({ id: runId * 10 + i, run_id: runId, name, status: 'completed', conclusion, run_attempt: attempt })) }];
+// A job as GitHub lists it: one not concluded is waiting with no step run; one concluded (not skipped) ran its first step. The fourth
+// element of a tuple overrides fields (a job in progress, a job that concluded without running a step).
+const RAN = [{ name: 'Set up job', number: 1, status: 'completed', conclusion: 'success' }];
+const jobs = (runId, list) => [{ total_count: list.length, jobs: list.map(([name, conclusion, attempt = 1, over = {}], i) => ({
+  id: runId * 10 + i, run_id: runId, name, status: conclusion === null ? 'waiting' : 'completed', conclusion, run_attempt: attempt,
+  steps: conclusion === null || conclusion === 'skipped' ? [] : RAN, ...over,
+})) }];
 const GOOD_JOBS = [['build', 'success'], ['sign', 'success'], ['sign-test', 'skipped'], ['upload', 'success'], ['verify', 'success']];
 const JOBS = (id) => `GET ${R}/actions/runs/${id}/jobs?filter=all&per_page=100`;
 const page = (list) => [{ total_count: list.length, workflow_runs: list }];
@@ -341,20 +347,24 @@ function abRoutes(spec) {
   for (const n of spec.newer ?? []) r[`GET ${R}/actions/runs/${n.run.id}/approvals`] = { stdout: [] };
   return r;
 }
-async function ab({ spec = {}, objects = live.B.objects, trusted = trustedT, ledger = ledgerWith(`${oldLine()}\n`), ownerAgreed = null, keyFiles = [PUB], edge = {}, patch = null } = {}) {
+async function ab({ spec = {}, objects = live.B.objects, trusted = trustedT, ledger = ledgerWith(`${oldLine()}\n`), ownerAgreed = null, keyFiles = [PUB], edge = {}, patch = null, hook = null } = {}) {
   serve(objects, edge);
   const before = fs.readFileSync(ledger, 'utf8');
   const head = git(trusted, 'rev-parse', 'HEAD');
   const rs = abRoutes(spec);
   patch?.(rs);
-  const { env } = stubEnv(BIN, rs, temps);
-  const r = await approvedBase({ runId: U_ID, env, repoDir: repo, trustedDir: trusted, ledger, ownerAgreed, verify: { prefix: P, keyFiles, pace: pacer(1000, 10) } });
+  const { env, log } = stubEnv(BIN, rs, temps);
+  onRequest = hook;
+  let r;
+  try {
+    r = await approvedBase({ runId: U_ID, env, repoDir: repo, trustedDir: trusted, ledger, ownerAgreed, verify: { prefix: P, keyFiles, pace: pacer(1000, 10), retryMs: 0 } });
+  } finally { onRequest = null; }
   const text = r.lines.join('\n');
   assert.doesNotMatch(text, NAMES_REVIEWER, "the reviewer's login and id are never printed");
   assert.equal(fs.readFileSync(ledger, 'utf8'), before, 'the read-only verify-run writes no ledger line');
   assert.equal(git(trusted, 'rev-parse', 'HEAD'), head, 'nothing moves');
   assert.doesNotMatch(text, /^VERIFIED /m);
-  return { ...r, text };
+  return { ...r, text, calls: log() };
 }
 const RANGE_T = () => `Read every change other than the entries/<id>.json files and revoked.json (anything else in entries/ too): https://github.com/eve-cyno/plugins/compare/${TREV}...${CREV}`;
 /** Option 1 or an owner-agreed stop: exit 0, `mark` <A>, the verdict, <T>'s run page, compare <A>...<C> still checked, range <T>...<C>. */
@@ -374,7 +384,7 @@ const goesOn = (r, mark, verdict) => {
 /** A stop: exit 1, the verdict printed, then NO APPROVAL naming the owner's phrase; no range. */
 const stops = (r, verdict) => {
   assert.equal(r.code, 1, r.text);
-  assert.match(r.lines.at(-2), /^verify-run FAIL: /, r.text);
+  assert.match(r.lines.at(-2), /^verify-run (FAIL|ERROR): /, r.text);
   assert.match(r.lines.at(-2), verdict, r.text);
   assert.match(r.lines.at(-1), new RegExp(`^NO APPROVAL: .*stop.*agree failed ${BREV}`), r.text);
   assert.doesNotMatch(r.text, /A UNVERIFIED|A FAILED|^RANGE |^compare /m);
@@ -467,6 +477,64 @@ describe('approved-base recovery (verify-run read-only for <A>)', () => {
     const other = await ab({ patch: (rs) => { MIRROR_503(rs); rs[`GET ${R}/actions/runs/4100`] = { stdout: theRun({ id: 4100, head_sha: SREV }) }; } });
     assert.equal(other.code, 1, other.text);
     assert.match(other.lines.at(-1), /cannot be identified: .*its commit is/, other.text);
+  });
+  test('AB-recover-stop-newer-waiting: a newer run whose upload has not started stops (wait for that run), whatever the live side shows', async () => {
+    const waiting = (upload) => ({ newer: [newerRun([['check', 'success'], ['sign', 'success'], upload])] });
+    for (const objects of [live.MISS.objects, live.B.objects]) {
+      stops(await ab({ spec: waiting(['upload', null]), objects }), /run 4300 .*upload has not started.*wait for that run/);
+    }
+    stops(await ab({ spec: waiting(['upload', null, 1, { status: 'queued' }]) }), /upload has not started/);
+    stops(await ab({ spec: waiting(['upload', 'failure', 1, { steps: [] }]) }), /upload has not started/);
+    stops(await ab({ spec: waiting(['upload', 'cancelled', 1, { steps: [{ name: 'Set up job', number: 1, status: 'completed', conclusion: 'skipped' }] }]) }), /upload has not started/);
+  });
+  test('AB-recover-c-newer-running: a newer run whose upload is in progress: A UNVERIFIED', async () => {
+    const spec = { newer: [newerRun([['check', 'success'], ['sign', 'success'], ['upload', null, 1, { status: 'in_progress' }]])] };
+    goesOn(await ab({ spec }), 'A UNVERIFIED', /^verify-run FAIL: run 4300 .*is later and has an upload/);
+  });
+  test('AB-recover-api-transient: a 429, a rate-limit 403 or a list read short (N of M) is unreadable: A UNVERIFIED', async () => {
+    for (const stderr of ['gh: Too Many Requests (HTTP 429)\n', 'gh: API rate limit exceeded for installation. (HTTP 403)\n']) {
+      goesOn(await ab({ patch: (rs) => { rs[`GET ${R}/environments/mirror`] = { stderr, exit: 1 }; } }), 'A UNVERIFIED', /^verify-run ERROR: .*environments\/mirror/);
+    }
+    const short = (rs) => { rs[JOBS(U_ID)] = { stdout: [{ total_count: 9, jobs: jobs(U_ID, UNDER_JOBS)[0].jobs }] }; };
+    goesOn(await ab({ patch: short }), 'A UNVERIFIED', /^verify-run ERROR: .*5 of 9 items read/);
+  });
+  test('AB-recover-stop-api: a 404, a 403 that is no rate limit, an answer that is not JSON or a page of another shape stops', async () => {
+    const mirror = (route) => (rs) => { rs[`GET ${R}/environments/mirror`] = route; };
+    stops(await ab({ patch: mirror({ stderr: 'gh: Not Found (HTTP 404)\n', exit: 1 }) }), /environments\/mirror.*HTTP 404/);
+    stops(await ab({ patch: mirror({ stderr: 'gh: Resource not accessible by integration (HTTP 403)\n', exit: 1 }) }), /HTTP 403/);
+    stops(await ab({ patch: mirror({ stderr: 'gh: connection refused\n', exit: 1 }) }), /connection refused/);
+    stops(await ab({ patch: mirror({ stdout: 'not json' }) }), /not one JSON value/);
+    stops(await ab({ patch: (rs) => { rs[JOBS(U_ID)] = { stdout: [{ total_count: 1 }] }; } }), /a page is not/);
+  });
+  test('AB-recover-stop-live-status: a live index that answers 403 (the head or an archive) stops', async () => {
+    stops(await ab({ edge: { 'v1/index.json': { status: 403 } } }), /the live index cannot be read now.*403/);
+    stops(await ab({ edge: { [`v1/archives/${sha(A110)}.zip`]: { status: 403 } } }), /verify-live could not read the live index now.*HTTP 403/);
+  });
+  test('AB-recover-retry: an unreadable verdict is read once more before A UNVERIFIED', async () => {
+    const r = await ab({ patch: MIRROR_503 });
+    assert.equal(r.calls.filter((c) => c.at(-1) === `${R}/environments/mirror`).length, 2, r.text);
+    let n = 0;
+    const again = await ab({ edge: { 'v1/index.json': { status: 503 } }, hook: () => { if (++n === 2) serve(live.B.objects); } });
+    assert.equal(again.code, 1, again.text);
+    assert.match(again.lines.at(-1), /^NO APPROVAL: verify-run would pass/, again.text);
+  });
+  test('AB-recover-local: a local error stops, and --owner-agreed does not go past it', async () => {
+    for (const ownerAgreed of [null, BREV]) {
+      const r = await ab({ ledger: ledgerWith('garbage\n'), ownerAgreed });
+      assert.equal(r.code, 1, r.text);
+      assert.match(r.lines.at(-2), /^verify-run ERROR: ledger .*not a VERIFIED line/, r.text);
+      assert.match(r.lines.at(-1), /^NO APPROVAL: .*local error.*--owner-agreed does not go past/, r.text);
+      assert.doesNotMatch(r.text, /A UNVERIFIED|A FAILED|^RANGE /m);
+    }
+  });
+  test('AB-recover-stop-running: <A>\'s run still running, or cancelled before its verify job is listed: wait for the run', async () => {
+    const running = { run: theRun({ status: 'in_progress', conclusion: null }), jobList: GOOD_JOBS.map(([n, c]) => [n, n === 'verify' ? null : c]) };
+    stops(await ab({ spec: running }), /job verify concluded nothing yet: wait for the run to end/);
+    const early = { run: theRun({ conclusion: 'cancelled' }), jobList: GOOD_JOBS.filter(([n]) => n !== 'verify') };
+    stops(await ab({ spec: early }), /0 jobs named verify: wait for the run to end/);
+  });
+  test('VR-newer-not-started: verify-run itself (not read-only) keeps refusing a later upload not concluded', async () => {
+    fails(await verify({ spec: { newer: [newerRun([['check', 'success'], ['sign', 'success'], ['upload', 'failure', 1, { steps: [] }]])] } }), /run 4300 .*upload not skipped \(failure\)/);
   });
   test('VR-cancelled: verify-run itself still fails a run cancelled after its upload', async () => {
     fails(await verify({ spec: { run: theRun({ conclusion: 'cancelled' }), jobList: GOOD_JOBS.map(([n, c]) => [n, n === 'verify' ? 'cancelled' : c]) } }), /job verify concluded cancelled/);

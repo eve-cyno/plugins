@@ -29,9 +29,11 @@
 //   tools/lib/basetree.mjs or tools/lib/gitsafe.mjs: NO APPROVAL), with a NOTE line before it naming the changed entries that are not
 //   firstParty: true at <B>. Without --repo-dir the output is as it was before the RANGE line.
 // - the recovery, with --repo-dir, when <A> is not <T> (docs/RUNBOOK.md): <T> must be an ancestor of <A> (else NO APPROVAL, always);
-//   verify-run (tools/verify-run.mjs) then runs read-only for <A> (no ledger line, nothing moved) and its reason decides. It would
-//   pass: NO APPROVAL (run it and move the trusted worktree first). The API or the live index cannot be read, the run was cancelled
-//   after its upload, or a newer run uploaded: A UNVERIFIED <A> and verify-run's verdict line (option 1). Any other verdict: the
+//   verify-run (tools/verify-run.mjs) then runs read-only for <A> (no ledger line, nothing moved) and its reason decides; a verdict
+//   that the API or the live index cannot be read is read once more. It would pass: NO APPROVAL (run it and move the trusted
+//   worktree first). A local error: NO APPROVAL, with or without --owner-agreed. The API or the live index cannot be read (a
+//   time-out, a 5xx, a 429, a rate limit), the run was cancelled after its upload, or a newer run's upload started: A UNVERIFIED <A>
+//   and verify-run's verdict line (option 1). Any other verdict: the
 //   verdict line and NO APPROVAL (stop: the owner decides), unless --owner-agreed names <A> exactly, after the owner's
 //   "agree failed <A>": A FAILED <A> and the verdict line. Going on prints T <T> with <T>'s run page (the ledger's newest line, read
 //   only from --ledger, default ~/.local/state/eve-cyno/plugins-verified.tsv), still checks compare <A>...<B>, and reads the range
@@ -39,8 +41,9 @@
 //
 // Usage: node tools/approved-base.mjs --run <run id> [--repo-dir <checkout>] [--ledger <file>] [--owner-agreed <A 40 hex>]
 //   (run from the trusted worktree)
-// Exit 0: <A> found, the trusted worktree's HEAD, and <B> is ahead of it or identical (and the range not REFUSED); 1: NO APPROVAL
-// (RANGE REFUSED and <A> not the trusted HEAD included), NOT A
+// Exit 0: <A> found, and either it is the trusted worktree's HEAD or the recovery goes on from <T> (A UNVERIFIED or A FAILED), <B>
+// is ahead of <A> or identical, and the range (from <A>, or from <T> in the recovery) is not REFUSED; 1: NO APPROVAL (RANGE REFUSED
+// and a stop of the recovery included), NOT A
 // FIRST PUBLISH (no <A>, but a run has an approved index and a successful sign: its signed head may have gone live, as recovery R2
 // counts it) or ERROR (the range unreadable in the checkout included); 2: usage; 3: FIRST PUBLISH (no run has an approved index and a
 // successful sign; allowed only under the runbook's first-publish rule).
@@ -311,6 +314,8 @@ export function rangeOf({ repoDir, A, B, env }) {
 
 /** verify-run's reasons that let a publish go on from <T> while <A> is unverified (option 1): nothing says <A>'s upload went wrong. */
 const OPTION_1 = new Set(['unreadable', 'cancelled', 'newer-upload']);
+/** The wait before the recovery reads an unreadable verdict once more. */
+const RETRY_MS = 30_000;
 
 /**
  * Finds <A> for run `runId`. `env` is the environment gh and git run with. `repoDir`: a checkout holding <A> and <B>, in which the
@@ -318,7 +323,7 @@ const OPTION_1 = new Set(['unreadable', 'cancelled', 'newer-upload']);
  * passes the checkout it runs from), whose HEAD <T> <A> must be (trustedHead, read before any request); null: no such check (CI).
  * When <A> is not <T> and `repoDir` is given, the recovery (docs/RUNBOOK.md): `ledger` (the verified-run ledger, read only) names
  * <T>'s run; `ownerAgreed` (40 hex, or null) is the <A> the owner agreed to go on from after a stop, for this call only; `verify`:
- * test options passed to verifyRun (prefix, keyFiles, pace).
+ * test options passed to verifyRun (prefix, keyFiles, pace), and `retryMs`, the wait before an unreadable verdict is read again.
  */
 export async function approvedBase({ runId, env, repoDir = null, trustedDir = null, ledger = null, ownerAgreed = null, verify = {} }) {
   const lines = [];
@@ -394,7 +399,7 @@ export async function approvedBase({ runId, env, repoDir = null, trustedDir = nu
       if (rg.why) return done(1, `ERROR: range ${base}...${B} in ${shown(repoDir)}: ${oneLine(rg.why)}`);
       lines.push(...rg.lines);
       if (rg.refused) {
-        return done(1, `NO APPROVAL: ${base}...${B} changes vendor/ and ${rg.refused.join(' ')}: the tool change must first reach <A> `
+        return done(1, `NO APPROVAL: ${base}...${B} changes vendor/ and ${rg.refused.join(' ')}: the tool change must first reach ${base} (the start of the range) `
           + 'through an approved run whose sign and upload succeeded, and the vendor/ change comes in a later run (docs/RUNBOOK.md step 5)');
       }
       return done(0);
@@ -418,8 +423,9 @@ export async function approvedBase({ runId, env, repoDir = null, trustedDir = nu
 /**
  * The recovery when <A> is not the trusted HEAD <T> (docs/RUNBOOK.md): { stop } (the last line) or {} with its lines pushed onto
  * `lines` (go on with the range <T>...<B>). <T> must be an ancestor of <A>, always; then verify-run runs read-only for <A> and its
- * reason decides: a pass is refused (verify it and move the trusted worktree first); option 1 (OPTION_1) prints A UNVERIFIED <A>;
- * any other verdict stops, unless `ownerAgreed` is <A> (the owner's "agree failed <A>"): then A FAILED <A>. Going on needs <T>'s run,
+ * reason decides (an unreadable verdict is read once more first): a pass is refused (verify it and move the trusted worktree first);
+ * a local error stops, flag or not; option 1 (OPTION_1) prints A UNVERIFIED <A>; any other verdict stops, unless `ownerAgreed` is
+ * <A> (the owner's "agree failed <A>"): then A FAILED <A>. Going on needs <T>'s run,
  * named by the ledger's newest line, read now and on <T>.
  */
 async function recover({ run, A, T, runId, env, repoDir, trustedDir, ledger, ownerAgreed, verify, lines, opts }) {
@@ -430,11 +436,22 @@ async function recover({ run, A, T, runId, env, repoDir, trustedDir, ledger, own
   if (anc.why) return { stop: `ERROR: git merge-base in ${shown(repoDir)}: ${oneLine(anc.why)}` };
   if (ledger === null) return { stop: `ERROR: ${A} is not the trusted worktree's commit ${T}, and no ledger is named to find <T>'s run` };
   const { verifyRun, newestVerified } = await import('./verify-run.mjs');
-  const v = await verifyRun({ ...verify, runId: run.id, env, repoDir, trustedDir, ledger, first: false, readOnly: true, exceptRun: runId });
+  const { retryMs = RETRY_MS, ...test } = verify;
+  const check = () => verifyRun({ ...test, runId: run.id, env, repoDir, trustedDir, ledger, first: false, readOnly: true, exceptRun: runId });
+  let v = await check();
+  // Unreadable once is read once more, so a passing blip neither lets a publish go on unverified nor hides a verdict.
+  if (v.reason === 'unreadable') {
+    await new Promise((r) => setTimeout(r, retryMs));
+    v = await check();
+  }
   const verdict = `verify-run ${v.lines.at(-1) ?? 'printed nothing'}`;
   if (v.reason === 'pass') {
     return { stop: `NO APPROVAL: verify-run would pass for ${label(run)} (${oneLine(v.lines.at(-1))}): run tools/verify-run.mjs for it and move `
       + `the trusted worktree to ${A} first (docs/RUNBOOK.md), then start again` };
+  }
+  if (v.reason === 'local') {
+    lines.push(verdict);
+    return { stop: `NO APPROVAL: verify-run could not check ${A} here (a local error): fix it and run again; --owner-agreed does not go past a local error` };
   }
   if (OPTION_1.has(v.reason)) {
     lines.push(`A UNVERIFIED ${A}`, verdict);
