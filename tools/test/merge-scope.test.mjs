@@ -11,6 +11,7 @@ import { execFile, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { ROOT } from './trees.mjs';
 
 const TOOL = path.join(ROOT, 'tools', 'merge-scope.mjs');
@@ -467,5 +468,152 @@ describe('merge scope --read (RUNBOOK Publishing 1.5a)', () => {
     assert.equal(byTag.code, 1, byTag.stdout + byTag.stderr);
     assert.match(byTag.stderr, /^ERROR --read a{64} resolves to [0-9a-f]{40}, not to itself/m);
     assert.doesNotMatch(byTag.stdout, /^SCOPE/m);
+  });
+});
+
+/** The vendored host of the base, enough for the vendor scope: a manifest and two host files. */
+const VENDOR = {
+  'vendor/eve-cyno-host/MANIFEST.json': '{"from":"desktop"}\n',
+  'vendor/eve-cyno-host/host/dist/manifest.js': "module.exports = {};\n",
+  'vendor/eve-cyno-host/host/dist/old.js': "module.exports = 1;\n",
+};
+/** A pull request on a base with VENDOR, made by `change(dir)`. */
+const vpr = (change) => pr(change, VENDOR);
+const vgate = (r, more = []) => gate(r, ['--vendor', ...more]);
+const assertVendorOnly = (res) => {
+  assert.equal(scopeLine(res.stdout), 'SCOPE VENDOR-ONLY', res.stdout + res.stderr);
+  assert.equal(res.code, 5, res.stderr);
+};
+const VENDOR_CHANGE = (d) => write(d, {
+  'vendor/eve-cyno-host/host/dist/manifest.js': "module.exports = { v: 2 };\n",
+  'vendor/eve-cyno-host/host/dist/new.js': "module.exports = 2;\n",
+  'vendor/eve-cyno-host/host/dist/old.js': null,
+});
+
+describe('merge scope --vendor (a vendor-only pull request)', () => {
+  test('SCOPE-vendor-only: added, changed and deleted regular files under vendor/eve-cyno-host/ are VENDOR-ONLY, exit 5', async () => {
+    const r = vpr(VENDOR_CHANGE);
+    const res = await vgate(r);
+    assertVendorOnly(res);
+    assert.match(res.stdout, new RegExp(`^base ${r.base}, head ${r.head}$`, 'm'));
+    assertVendorOnly(await vgate(r, ['--merge-base']));
+  });
+
+  test('SCOPE-vendor-default-unchanged: the same pull request without --vendor is OWNER, exit 3, as before', async () => {
+    const r = vpr(VENDOR_CHANGE);
+    const res = await gate(r);
+    assertOwner(res, ['vendor/eve-cyno-host/host/dist/manifest.js', 'vendor/eve-cyno-host/host/dist/new.js', 'vendor/eve-cyno-host/host/dist/old.js']);
+    assert.doesNotMatch(res.stdout, /VENDOR/);
+  });
+
+  test('SCOPE-vendor-entries: entries only stay ENTRIES-ONLY with --vendor; no change at all too', async () => {
+    assertEntriesOnly(await vgate(vpr((d) => write(d, { 'entries/dev.example.new.json': entry('dev.example.new') }))));
+    assertEntriesOnly(await vgate(vpr(() => {})));
+  });
+
+  test('SCOPE-vendor-mix-owner: an entry beside a vendor file is OWNER', async () => {
+    const r = vpr((d) => write(d, { 'entries/dev.example.new.json': entry('dev.example.new'), 'vendor/eve-cyno-host/host/dist/new.js': 'x\n' }));
+    assertOwner(await vgate(r), ['vendor/eve-cyno-host/host/dist/new.js']);
+  });
+
+  test('SCOPE-vendor-tool-owner: a tool beside a vendor file is OWNER', async () => {
+    const r = vpr((d) => write(d, { 'tools/check.mjs': "process.exit(0);\n", 'vendor/eve-cyno-host/host/dist/new.js': 'x\n' }));
+    assertOwner(await vgate(r), ['tools/check.mjs', 'vendor/eve-cyno-host/host/dist/new.js']);
+  });
+
+  test('SCOPE-vendor-mode-owner: an executable vendor file, added or made so, or made regular again, is OWNER', async () => {
+    assertOwner(await vgate(vpr((d) => fs.chmodSync(path.join(d, 'vendor/eve-cyno-host/host/dist/old.js'), 0o755))), ['vendor/eve-cyno-host/host/dist/old.js']);
+    assertOwner(await vgate(vpr((d) => { write(d, { 'vendor/eve-cyno-host/x.sh': 'x\n' }); fs.chmodSync(path.join(d, 'vendor/eve-cyno-host/x.sh'), 0o755); })), ['vendor/eve-cyno-host/x.sh']);
+    const r = repo(VENDOR);
+    fs.chmodSync(path.join(r.dir, 'vendor/eve-cyno-host/host/dist/old.js'), 0o755);
+    const exec = commit(r.dir, 'executable');
+    fs.chmodSync(path.join(r.dir, 'vendor/eve-cyno-host/host/dist/old.js'), 0o644);
+    assertOwner(await vgate({ dir: r.dir, base: exec, head: commit(r.dir, 'regular') }), ['vendor/eve-cyno-host/host/dist/old.js']);
+    // An executable vendor file deleted: the side that existed was not a regular file.
+    const x = repo(VENDOR);
+    fs.chmodSync(path.join(x.dir, 'vendor/eve-cyno-host/host/dist/old.js'), 0o755);
+    const execBase = commit(x.dir, 'executable');
+    write(x.dir, { 'vendor/eve-cyno-host/host/dist/old.js': null });
+    assertOwner(await vgate({ dir: x.dir, base: execBase, head: commit(x.dir, 'deleted') }), ['vendor/eve-cyno-host/host/dist/old.js']);
+  });
+
+  test('SCOPE-vendor-link-owner: a symlink, a type change or a gitlink under vendor/eve-cyno-host/ is OWNER', async () => {
+    assertOwner(await vgate(vpr((d) => fs.symlinkSync('../../tools/check.mjs', path.join(d, 'vendor/eve-cyno-host/link.js')))), ['vendor/eve-cyno-host/link.js']);
+    assertOwner(await vgate(vpr((d) => { fs.rmSync(path.join(d, 'vendor/eve-cyno-host/host/dist/old.js')); fs.symlinkSync('manifest.js', path.join(d, 'vendor/eve-cyno-host/host/dist/old.js')); })), ['vendor/eve-cyno-host/host/dist/old.js']);
+    const g = repo(VENDOR);
+    git(g.dir, 'update-index', '--add', '--cacheinfo', `160000,${g.base},vendor/eve-cyno-host/sub`);
+    git(g.dir, 'commit', '-q', '-m', 'gitlink');
+    assertOwner(await vgate({ ...g, head: git(g.dir, 'rev-parse', 'HEAD') }), ['vendor/eve-cyno-host/sub']);
+  });
+
+  test('SCOPE-vendor-rename-owner: a file moved into vendor/eve-cyno-host/ is OWNER, even with rename detection configured', async () => {
+    const r = vpr((d) => {
+      git(d, 'config', 'diff.renames', 'copies');
+      git(d, 'mv', 'tools/check.mjs', 'vendor/eve-cyno-host/host/dist/moved.js');
+    });
+    assertOwner(await vgate(r), ['tools/check.mjs', 'vendor/eve-cyno-host/host/dist/moved.js']);
+  });
+
+  test('SCOPE-vendor-outside-owner: vendor/other/, a look-alike prefix, vendor/ itself and git control files are OWNER', async () => {
+    assertOwner(await vgate(vpr((d) => write(d, { 'vendor/other/x': 'x\n' }))), ['vendor/other/x']);
+    assertOwner(await vgate(vpr((d) => write(d, { 'vendor/eve-cyno-host-evil/x.js': 'x\n' }))), ['vendor/eve-cyno-host-evil/x.js']);
+    assertOwner(await vgate(vpr((d) => write(d, { 'vendor/eve-cyno-host.js': 'x\n' }))), ['vendor/eve-cyno-host.js']);
+    assertOwner(await vgate(vpr((d) => write(d, { 'vendor/x.js': 'x\n' }))), ['vendor/x.js']);
+    assertOwner(await vgate(vpr((d) => write(d, { 'vendor/eve-cyno-host/.gitattributes': '* -text\n' }))), ['vendor/eve-cyno-host/.gitattributes']);
+    assertOwner(await vgate(vpr((d) => write(d, { 'vendor/eve-cyno-host/host/.GITmodules': 'x\n' }))), ['vendor/eve-cyno-host/host/.GITmodules']);
+    // A name outside the plain path characters (here a line break) is never vendor-only.
+    const res = await vgate(vpr((d) => write(d, { 'vendor/eve-cyno-host/a\nb.js': 'x\n' })));
+    assert.equal(res.code, 3, res.stdout + res.stderr);
+    assert.match(scopeLine(res.stdout), /^SCOPE OWNER "vendor\/eve-cyno-host\/a\\u\{a\}b\.js"$/);
+  });
+
+  test('SCOPE-vendor-manifest-deleted: a deleted MANIFEST.json is VENDOR-ONLY; the scope tool does not judge content', async () => {
+    assertVendorOnly(await vgate(vpr((d) => write(d, { 'vendor/eve-cyno-host/MANIFEST.json': null }))));
+  });
+
+  test('SCOPE-vendor-read-usage: --vendor with --read is a usage error, exit 2, and no SCOPE line', async () => {
+    const m = merged({ prFiles: { 'vendor/eve-cyno-host/x.js': 'x\n' }, extra: VENDOR });
+    const res = await scope(['--repo-dir', m.dir, '--base', m.base, '--head', m.merge, '--read', m.head, '--vendor']);
+    assert.equal(res.code, 2, res.stdout + res.stderr);
+    assert.match(res.stderr, /--vendor and --read/);
+    assert.doesNotMatch(res.stdout, /^SCOPE/m);
+  });
+
+  test('SCOPE-vendor-unit: vendorOnly needs at least one change and every change in the rule; mergeScope refuses vendor with read', async () => {
+    const { vendorOnly, mergeScope } = await import(pathToFileURL(TOOL).href);
+    const f = (status, srcMode, dstMode, p) => ({ status, srcMode, dstMode, path: p, raw: p });
+    const ok = [f('A', '000000', '100644', 'vendor/eve-cyno-host/a.js'), f('M', '100644', '100644', 'vendor/eve-cyno-host/b/c.js'), f('D', '100644', '000000', 'vendor/eve-cyno-host/d.js')];
+    assert.equal(vendorOnly(ok), true);
+    assert.equal(vendorOnly([]), false, 'no change is not vendor-only');
+    for (const bad of [
+      f('A', '000000', '100755', 'vendor/eve-cyno-host/a.js'),
+      f('M', '100755', '100644', 'vendor/eve-cyno-host/a.js'),
+      f('M', '100644', '120000', 'vendor/eve-cyno-host/a.js'),
+      f('D', '120000', '000000', 'vendor/eve-cyno-host/a.js'),
+      f('D', '160000', '000000', 'vendor/eve-cyno-host/a.js'),
+      f('A', '100644', '100644', 'vendor/eve-cyno-host/a.js'),
+      f('D', '100644', '100644', 'vendor/eve-cyno-host/a.js'),
+      f('T', '120000', '100644', 'vendor/eve-cyno-host/a.js'),
+      f('R', '100644', '100644', 'vendor/eve-cyno-host/a.js'),
+      f('C', '100644', '100644', 'vendor/eve-cyno-host/a.js'),
+      f('U', '100644', '100644', 'vendor/eve-cyno-host/a.js'),
+      f('A', '000000', '100644', 'vendor/eve-cyno-host/'),
+      f('A', '000000', '100644', 'vendor/eve-cyno-host'),
+      f('A', '000000', '100644', 'vendor/eve-cyno-host/../tools/x.mjs'),
+      f('A', '000000', '100644', 'vendor/eve-cyno-host/./x.js'),
+      f('A', '000000', '100644', 'vendor/eve-cyno-host//x.js'),
+      f('A', '000000', '100644', 'vendor/eve-cyno-host/.git/config'),
+      f('A', '000000', '100644', 'vendor/eve-cyno-host/a�.js'),
+      f('A', '000000', '100644', 'Vendor/eve-cyno-host/a.js'),
+      f('A', '000000', '100644', 'entries/dev.example.new.json'),
+    ]) assert.equal(vendorOnly([...ok, bad]), false, JSON.stringify(bad));
+    const m = merged({ prFiles: { 'vendor/eve-cyno-host/x.js': 'x\n' }, extra: VENDOR });
+    const res = mergeScope({ repoDir: m.dir, base: m.base, head: m.merge, read: m.head, vendor: true, env: ENV });
+    assert.equal(res.ok, false);
+    assert.match(res.why, /--vendor and --read/);
+    const v = mergeScope({ repoDir: m.dir, base: m.mb, head: m.head, vendor: true, env: ENV });
+    assert.equal(v.ok, true, v.why);
+    assert.equal(v.vendorOnly, true);
+    assert.equal(mergeScope({ repoDir: m.dir, base: m.mb, head: m.head, env: ENV }).vendorOnly, false, 'without vendor it is never set');
   });
 });
