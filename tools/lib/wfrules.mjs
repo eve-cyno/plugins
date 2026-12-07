@@ -104,7 +104,30 @@ export const WAIT_RUN = Object.freeze({
 const WAIT_ENV = Object.freeze({ GH_TOKEN: '${{ github.token }}' });
 /** C-WF13: the target each upload job, and so its wait step, names: publish.yml's input, resign.yml production only. */
 const UPLOAD_TARGET = Object.freeze({ 'publish.yml': '${{ inputs.target }}', 'resign.yml': 'production' });
-/** C-WF13: the timeouts of sign and upload, so the wait fits in upload and a signature waits no longer than sign may run. */
+/**
+ * C-WF13: upload's whole env, key for key: anything more (BASH_ENV, NODE_OPTIONS, ...) could make the wait step exit 0 without
+ * reading a job.
+ */
+const UPLOAD_ENV = Object.freeze({
+  'publish.yml': Object.freeze({ TARGET: '${{ inputs.target }}', REPAIR: '${{ inputs.repair }}', HEAD_SHA256: '${{ needs.build.outputs.head_sha256 }}' }),
+  'resign.yml': Object.freeze({ TARGET: 'production', HEAD_SHA256: '${{ needs.head.outputs.head_sha256 }}' }),
+});
+/** C-WF13: the only workflow-level keys of publish.yml and resign.yml (no env, defaults or any other spelling of them). */
+const SIGNING_TOP_KEYS = Object.freeze(['concurrency', 'jobs', 'name', 'on', 'permissions', 'run-name']);
+/** C-WF13: the only keys of the upload job (no defaults, shell, working-directory, continue-on-error or other spellings). */
+const UPLOAD_JOB_KEYS = Object.freeze(['env', 'environment', 'if', 'needs', 'permissions', 'runs-on', 'steps', 'timeout-minutes']);
+/** C-WF13: the step keys GitHub knows, written as GitHub reads them; any other key in an upload step is refused (`If:`, ...). */
+const STEP_KEYS = Object.freeze(['continue-on-error', 'env', 'id', 'if', 'name', 'run', 'shell', 'timeout-minutes', 'uses', 'with', 'working-directory']);
+/** C-WF13: upload's checkout and Set up Node, exactly; C-WF2 pins the sha of each action. */
+const UPLOAD_CHECKOUT = Object.freeze({ name: "Check out the run's commit", action: 'actions/checkout@', with: Object.freeze({ ref: SHA_EXPR, 'persist-credentials': 'false' }) });
+const UPLOAD_NODE = Object.freeze({ name: 'Set up Node', action: 'actions/setup-node@', with: Object.freeze({ 'node-version': '24.15.0' }) });
+const isExactUses = (s, want) => isMap(s) && same(sorted(keys(s)), ['name', 'uses', 'with']) && s.name === want.name
+  && typeof s.uses === 'string' && s.uses.startsWith(want.action) && isMap(s.with) && same(canon(s.with), canon(want.with));
+/**
+ * C-WF13: the timeouts of sign and upload. Upload's keeps the wait inside its run time. Sign's counts only its run time, not the
+ * time it waits for the index approval, so a late approval can sign a head that upload no longer waits for: that signature is never
+ * uploaded, and a new run is dispatched.
+ */
 const TIMEOUTS = Object.freeze({ 'publish.yml': { sign: '15', upload: '120' }, 'resign.yml': { sign: '15', upload: '60' } });
 /** C-WF13: a status function, in any case: in a step's if it overrides the default success(), so the step runs after a failed wait. */
 const STATUS_FN_RE = /\b(always|failure|cancelled|success)\s*\(/i;
@@ -787,9 +810,13 @@ function* envsOf(f, w) {
  * sign's own needs, so it no longer waits for sign, and its own wait step holds it until the run's sign job succeeded.
  * - No job has a job-level name: wait-sign finds sign by its job id, which GitHub shows as the job's name only without one.
  * - No env sets GITHUB_RUN_ID (workflow, job or step), so the run the wait reads is GitHub's own.
- * - upload: needs exactly [<sign's needs>], permissions contents: read and actions: read, env TARGET exactly UPLOAD_TARGET, the
- *   timeouts TIMEOUTS of sign and upload, no continue-on-error on the job.
- * - upload's steps: the run-attempt guard, the checkout, Set up Node (setup-node with no env, run or if), then the wait step,
+ * - The workflow has only the keys SIGNING_TOP_KEYS (no env or defaults, in any spelling), so nothing reaches upload from above.
+ * - upload: only the keys UPLOAD_JOB_KEYS (no defaults, shell, working-directory or continue-on-error), needs exactly
+ *   [<sign's needs>], permissions contents: read and actions: read, env exactly UPLOAD_ENV (TARGET exactly UPLOAD_TARGET; no
+ *   BASH_ENV, NODE_OPTIONS or other key), the timeouts TIMEOUTS of sign and upload.
+ * - upload's steps: each has only the keys STEP_KEYS (so no `If:` GitHub might read and the rules would not); the run-attempt
+ *   guard, then the checkout and Set up Node exactly UPLOAD_CHECKOUT and UPLOAD_NODE (keys name, uses, with; with exactly as
+ *   pinned, so no repository or mirror), then the wait step,
  *   exactly { name, env: WAIT_ENV, run: WAIT_RUN }: no if, no continue-on-error, nothing else; it is there once. No later step has
  *   continue-on-error or an if that calls a status function (STATUS_FN_RE), so nothing of upload runs after a failed wait.
  */
@@ -810,15 +837,23 @@ function cwf13(ws) {
     if (!same(listOf(up.needs), [SIGN_NEEDS[f]])) p.push(`${where(f, 'upload')}: needs must be exactly [${SIGN_NEEDS[f]}], sign's own needs (got ${JSON.stringify(up.needs ?? null)})`);
     const jp = up.permissions;
     if (!isMap(jp) || jp.contents !== 'read' || jp.actions !== 'read') p.push(`${where(f, 'upload')}: permissions must be contents: read and actions: read (the wait step reads the run's jobs)`);
+    for (const k of keys(w.doc)) if (!SIGNING_TOP_KEYS.includes(k)) p.push(`${f}: key ${k} at workflow level (only ${SIGNING_TOP_KEYS.join(', ')}; an env or defaults would reach upload's wait step)`);
+    for (const k of keys(up)) if (!UPLOAD_JOB_KEYS.includes(k)) p.push(`${where(f, 'upload')}: key ${k} (only ${UPLOAD_JOB_KEYS.join(', ')})`);
     const target = isMap(up.env) ? up.env.TARGET : undefined;
     if (target !== UPLOAD_TARGET[f]) p.push(`${where(f, 'upload')}: env TARGET must be exactly ${JSON.stringify(UPLOAD_TARGET[f])}, got ${JSON.stringify(target ?? null)}`);
+    if (!isMap(up.env) || !same(canon(up.env), canon(UPLOAD_ENV[f]))) p.push(`${where(f, 'upload')}: env must be exactly ${JSON.stringify(UPLOAD_ENV[f])}`);
     if ('continue-on-error' in up) p.push(`${where(f, 'upload')}: continue-on-error`);
     const steps = stepsOf(up);
+    steps.forEach((s, k) => {
+      if (isMap(s)) for (const key of keys(s)) if (!STEP_KEYS.includes(key)) p.push(`${where(f, 'upload', k + 1)}: key ${key} (not a step key GitHub reads as written)`);
+    });
     if (!same(steps[0], { ...GUARD_STEP })) p.push(`${where(f, 'upload', 1)}: must be the run-attempt guard (${GUARD_STEP.name})`);
-    if (!isCheckout(steps[1]) || 'env' in steps[1] || 'run' in steps[1] || 'if' in steps[1]) p.push(`${where(f, 'upload', 2)}: must be the checkout, with no env, run or if`);
-    const node = steps[2];
-    if (!isMap(node) || node.name !== 'Set up Node' || typeof node.uses !== 'string' || !node.uses.startsWith('actions/setup-node@')
-      || ['env', 'run', 'if', 'continue-on-error'].some((k) => k in node)) p.push(`${where(f, 'upload', 3)}: must be Set up Node (actions/setup-node, no env, run or if)`);
+    if (!isCheckout(steps[1]) || !isExactUses(steps[1], UPLOAD_CHECKOUT)) {
+      p.push(`${where(f, 'upload', 2)}: must be exactly the checkout (name ${JSON.stringify(UPLOAD_CHECKOUT.name)}, uses ${UPLOAD_CHECKOUT.action}<pin>, with exactly ${JSON.stringify(UPLOAD_CHECKOUT.with)}; no other key)`);
+    }
+    if (!isExactUses(steps[2], UPLOAD_NODE)) {
+      p.push(`${where(f, 'upload', 3)}: must be exactly Set up Node (uses ${UPLOAD_NODE.action}<pin>, with exactly ${JSON.stringify(UPLOAD_NODE.with)}; no other key)`);
+    }
     const wait = { name: WAIT_STEP_NAME, env: { ...WAIT_ENV }, run: WAIT_RUN[f] };
     // yamlsub keeps a plain scalar's text; a block run would end in a line break, so the run is compared with and without one.
     const s4 = steps[3];
