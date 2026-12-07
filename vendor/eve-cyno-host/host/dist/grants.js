@@ -1,6 +1,7 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.wasmGainReviewed = exports.wasmReach = exports.ScriptedPrompter = exports.DenyPrompter = exports.GrantStore = exports.isNotSaved = exports.optionalRequested = exports.emptyGranted = exports.isRevokeKind = exports.REVOKE_KINDS = exports.GAME_EVENT_FAMILIES = void 0;
+exports.wasmGainReviewed = exports.declaredReach = exports.wasmReach = exports.ScriptedPrompter = exports.DenyPrompter = exports.GrantStore = exports.isNotSaved = exports.optionalRequested = exports.emptyGranted = exports.isRevokeKind = exports.REVOKE_KINDS = exports.GAME_EVENT_FAMILIES = void 0;
+exports.withoutKinds = withoutKinds;
 exports.declaredKinds = declaredKinds;
 exports.stripKind = stripKind;
 exports.requested = requested;
@@ -39,6 +40,18 @@ const FLAG_KEYS = ['overlays', 'hotkeys', 'windowThumbnails', 'windows', 'notifi
 const LATER_FLAGS = new Set(['files', 'windows', 'fit']);
 /** The game-event families of API 1.2.0, in the order the consent text and the Privacy row list them. */
 exports.GAME_EVENT_FAMILIES = ['combat', 'ewar', 'mining', 'notice'];
+/** `g` without the pre-grant kinds `kinds` (a copy; nothing else changes). */
+function withoutKinds(g, kinds) {
+    const o = copyGranted(g);
+    for (const k of kinds) {
+        if (k === 'database')
+            o.databaseMB = 0;
+        else
+            o.flags[k] = false;
+    }
+    return o;
+}
+const holdsPre = (g, k) => k === 'database' ? g.databaseMB > 0 : g.flags[k];
 exports.REVOKE_KINDS = ['characters', 'esi', 'network', 'ai', 'gamelogs', 'chatlogs', 'gameEvents', 'background', 'services'];
 const isRevokeKind = (v) => typeof v === 'string' && exports.REVOKE_KINDS.includes(v);
 exports.isRevokeKind = isRevokeKind;
@@ -617,7 +630,7 @@ function switchedOff(declined, offered) {
 // Optional permissions (plan 2026-11-09, section 3.2): the request adds every optional item the record has not declined (`declined`, read cut to the manifest's
 // optional items), so a declined item is never asked for by itself; `optDelta` is the optional part of the delta. `reset` is the A5 rule over the whole request
 // (what the ask shows and reviewNeeded reads); a decision reads the rule again on the grant it stores (section 3.5), which the switches can make smaller.
-function basisOf(store, m, providers, fresh, bundled = false, builtIn = false, firstPartyExempt = false) {
+function basisOf(store, m, providers, fresh, bundled = false, builtIn = false, firstPartyExempt = false, guard) {
     const stored = store.get(m.id);
     // A fresh install over a stale record: asked as an install, the stale record kept only for the reset decision below.
     const rec = fresh ? undefined : stored;
@@ -633,14 +646,20 @@ function basisOf(store, m, providers, fresh, bundled = false, builtIn = false, f
     const optional = (0, optional_1.optionalOf)(m);
     const declined = (0, optional_1.intersectSet)(rec?.declined ?? {}, optional);
     const req = withItems(kept, (0, optional_1.minusSet)(optional, declined));
-    const d = delta(rec?.granted, req);
+    const dFull = delta(rec?.granted, req);
+    // DP5 C1 (plan section 7): a bundled plugin is not asked for the pre-grant kinds whose line, drawn from the prompt's whole grant (the request with the new
+    // optional items off), says nothing about names. Only the delta loses them: `req` stays whole, so the stored grant holds them. A stored Deny is kept: with one,
+    // nothing is stripped, else an update that adds only these kinds would settle silently and drop the Deny with no question.
+    const preGranted = bundled && guard && rec?.deniedVersion === undefined
+        ? guard(withoutItems(req, itemsIn(dFull, optional))).filter((k, i, a) => a.indexOf(k) === i && holdsPre(req, k)) : [];
+    const d = withoutKinds(dFull, preGranted);
     // The A5 rule reads the stored record, a stale one included: what an earlier copy could see decides whether its data is wiped.
     const prev = stored ? { g: stored.granted, provides: stored.provides ?? false, revoked: stored.revoked, sawNames: stored.sawNames } : undefined;
     const reset = (0, reset_1.needsReset)(prev, { g: req, provides });
     // A bundled plugin ships with the app, so running in the background is pre-granted for it (owner call 2026-10-31, docs/platform-notes.md): no question, whatever an older record stored
     // (a recorded Deny of the same version included). The Privacy toggle still works: a revoked `background` makes bgKept false and the host parks the plugin again.
     return { stored, rec, provides, revoked, bgKept, prevBackground,
-        bgNew: bgKept && !prevBackground && !bundled, req, narrowed: kept !== full, d, reset, prev, optional, declined, optDelta: itemsIn(d, optional) };
+        bgNew: bgKept && !prevBackground && !bundled, req, narrowed: kept !== full, d, reset, prev, optional, declined, optDelta: itemsIn(d, optional), preGranted };
 }
 // null: the plugin must stay disabled (denied escalation). A version that was denied is not asked again; a new version is.
 async function ensureGrantNow(store, prompter, m, providers, hooks, o) {
@@ -653,7 +672,7 @@ async function ensureGrantNow(store, prompter, m, providers, hooks, o) {
     } };
     if (gone())
         return null;
-    const { stored, rec, provides, revoked, bgKept, prevBackground, bgNew, req, narrowed, d, reset, prev, optional, declined, optDelta } = basisOf(store, m, providers, confirm && o?.fresh === true, o?.source === 'bundled', o?.builtIn === true, o?.firstPartyExempt === true);
+    const { stored, rec, provides, revoked, bgKept, prevBackground, bgNew, req, narrowed, d, reset, prev, optional, declined, optDelta, preGranted } = basisOf(store, m, providers, confirm && o?.fresh === true, o?.source === 'bundled', o?.builtIn === true, o?.firstPartyExempt === true, o?.preGrantable);
     // A record written before B4a has no `provides`. The rule: it counts as "did not provide", whatever the current manifest says (a directory edited in
     // place must not hide a provider that was added after the grant). The cost is one wipe, with the host notice, for a legacy record of a plugin that
     // sees names and now provides; the record is rewritten with `provides` at once, so it happens once. Records of B4a and later are exact.
@@ -752,7 +771,8 @@ async function ensureGrantNow(store, prompter, m, providers, hooks, o) {
         const kinds = DENY_KEEPS.filter(k => asksKind(required, k) && !holdsKind(rec.granted, k));
         if (kinds.length === 0)
             return [];
-        const rest = withoutItems(stripKinds(req, kinds, optional), optDelta);
+        // DP5 C1: the pre-granted kinds are no question either, so the rest drops them before its delta (the stored grant still holds them).
+        const rest = withoutKinds(withoutItems(stripKinds(req, kinds, optional), optDelta), preGranted);
         if (!isEmpty(withoutItems(delta(rec.granted, rest), optDelta)) || fires(rest))
             return [];
         return narrowedKeep(stored?.granted, grantFor(rec.granted, rest, undefined)) === undefined ? kinds : [];
@@ -794,7 +814,8 @@ async function ensureGrantNow(store, prompter, m, providers, hooks, o) {
             ...(o?.source !== undefined ? { source: o.source } : {}), ...(o?.keep !== undefined && !optionalOnly ? { keep: o.keep } : {}), // "Keep <version>" is not the only way out of an optional-only ask
             ...(o?.identity !== undefined ? { identity: o.identity } : {}), ...(confirm ? { staged: m } : {}), ...(o?.sourceIndex !== undefined ? { sourceIndex: o.sourceIndex } : {}),
             ...((0, optional_1.isEmptySet)(offered) ? {} : { optional: offered }), ...(optionalOnly ? { optionalOnly: true } : {}), ...(resetWhen.length > 0 ? { resetWhen } : {}),
-            ...(denyRevokes.length > 0 ? { denyRevokes: [...denyRevokes] } : {}),
+            ...(denyRevokes.length > 0 ? { denyRevokes: [...denyRevokes] } : {}), ...(o?.batch === true ? { batch: true } : {}),
+            ...(preGranted.length > 0 ? { preGranted: [...preGranted] } : {}),
         });
     }
     catch (e) {
@@ -815,8 +836,14 @@ async function ensureGrantNow(store, prompter, m, providers, hooks, o) {
  * API 1.30.0 (plan dp4 W1 3.6): whether a plugin of manifest `m` has a way out (`canSendOut`) with every optional item on, declined or not: the WebAssembly line's
  * "could run code it did not ship with" and the review of a gain (wasmGainReviewed) read it. It may overstate what the grant holds and never understates it.
  */
-const wasmReach = (m) => (0, windowsview_1.canSendOut)(withItems(requested(m), (0, optional_1.optionalOf)(m)), (m.contributes.services?.length ?? 0) > 0);
+const wasmReach = (m) => (0, windowsview_1.canSendOut)((0, exports.declaredReach)(m), (m.contributes.services?.length ?? 0) > 0);
 exports.wasmReach = wasmReach;
+/**
+ * Everything `m` declares, its required part (`requested`) with every optional item on: what it could hold at this version whatever the user switches.
+ * wasmReach reads it, and so does the API 1.33.0 egress attestation (egress-attest.ts).
+ */
+const declaredReach = (m) => withItems(requested(m), (0, optional_1.optionalOf)(m));
+exports.declaredReach = declaredReach;
 /**
  * Plan dp4 W1 H7 (owner answer OQ-7 (b), R-A fix round): an update from `installed` to `next` makes outside code possible: `next` has `wasm` and a way out
  * (wasmReach), and `installed` did not have both. That covers turning `wasm` on with a way out, and a way out added to a version that had `wasm` without one (a
