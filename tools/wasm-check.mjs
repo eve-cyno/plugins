@@ -11,7 +11,7 @@
 //          README, under the memory and CPU cap, each at the same relative path as in the archive (only *.wasm files are compared).
 //   <file.md> the markdown to post with `gh pr comment <n> --repo eve-cyno/plugins --body-file <file.md>`; without it, stdout.
 // Checks, in order (every doubt is a FAIL):
-//   - the entry is first-party (`firstParty: true`), else `NOT FIRST PARTY: the owner reads R2 and R3`, exit 1;
+//   - the entry is first-party (`firstParty: true`), else `NOT FIRST PARTY <id>@<version>: the owner reads R2 and R3`, exit 1;
 //   - the entry names a public source (an https GitHub repository) and holds the version; the archive's size and SHA-256 equal the
 //     version's; the app's zip reader accepts the archive;
 //   - R2: every *.wasm of the archive has a regular file of the same relative name in <dir> with the same SHA-256; a rebuilt *.wasm
@@ -41,7 +41,10 @@
 //   - FAIL in every archive file but *.wasm: the wasm magic number in base64 (any alignment), as a byte list (decimal or hex), or as
 //     an escaped string.
 // Output: markdown; its last line is `WASM-CHECK PASS <id>@<version> sha256 <archive sha>` (exit 0) or `WASM-CHECK FAIL
-// <id>@<version>: <reasons>` (exit 1); usage on stderr, exit 2. Every line is printable ASCII; archive names are shown with `@` and
+// <id>@<version>: <reasons>` (exit 1); with --out, only that last line goes to stdout. An --out file that cannot be written prints
+// `ERROR: <id>@<version>: the --out file could not be written`, a check that fails unexpectedly `ERROR: <id>@<version>: wasm-check
+// failed` (exit 1); usage on stderr, exit 2. Every line but the usage names <id>@<version>, so a newer non-PASS line withdraws an
+// older PASS in auto-merge; <id> is the entry's own, or the entry file's name without .json when the entry names no valid id. Every line is printable ASCII; archive names are shown with `@` and
 // backticks percent-encoded, and file content only inside code spans.
 // What it does not prove: that <dir> was built from the named source at the right commit with the README's command (the coordinator
 // does that build); that the source is what the plugin should do; anything the WebAssembly itself does (Go syscall/js and similar glue
@@ -58,7 +61,6 @@ import { readArchive } from './lib/archives.mjs';
 import { printableLine } from './lib/github.mjs';
 
 const USAGE = 'usage: node tools/wasm-check.mjs --archive <zip> --built <dir> --entry <entries/id.json> --version <v> [--out <file.md>]';
-const NOT_FIRST_PARTY = 'NOT FIRST PARTY: the owner reads R2 and R3';
 const VERSION_RE = /^[0-9A-Za-z.+-]{1,64}$/;
 const ID_RE = /^[a-z0-9][a-z0-9.-]{0,127}$/;
 const SOURCE_RE = /^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
@@ -81,6 +83,8 @@ const sha256 = (b) => crypto.createHash('sha256').update(b).digest('hex');
 const lineAt = (text, i) => { let n = 1; for (let k = text.indexOf('\n'); k !== -1 && k < i; k = text.indexOf('\n', k + 1)) n++; return n; };
 const lineText = (text, i) => { const s = text.lastIndexOf('\n', i - 1) + 1; const e = text.indexOf('\n', i); return text.slice(s, e === -1 ? undefined : e); };
 const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+/** The <id>@<version> of a run whose entry names no valid id: the entry file's name without .json. */
+const fileLabel = (entry, version) => `${nameOf(path.basename(String(entry)).replace(/\.json$/, ''))}@${nameOf(version)}`;
 const escRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 // ---- a small scanner: balanced arguments, string literals skipped -------------------------------------------------------------------
@@ -476,19 +480,17 @@ function walkBuilt(root) {
 export function wasmCheck({ archive, built, entry, version }) {
   const md = [];
   const fail = [];
-  let id = '?';
-  const verdict = () => {
-    const shown = `${nameOf(id)}@${nameOf(version)}`;
-    return fail.length ? `WASM-CHECK FAIL ${shown}: ${fail.join('; ').slice(0, 1500)}` : null;
-  };
+  let id = null;
+  const label = () => (id === null ? fileLabel(entry, version) : `${nameOf(id)}@${nameOf(version)}`);
+  const verdict = () => (fail.length ? `WASM-CHECK FAIL ${label()}: ${fail.join('; ').slice(0, 1500)}` : null);
   const done = (code, last) => ({ lines: [...md, '', last], code });
 
   let doc;
   try { doc = JSON.parse(fs.readFileSync(entry, 'utf8')); } catch { fail.push('the entry file is not readable JSON'); return done(1, verdict()); }
   if (!isObj(doc)) { fail.push('the entry is not an object'); return done(1, verdict()); }
   if (typeof doc.id === 'string' && ID_RE.test(doc.id)) id = doc.id;
-  if (doc.firstParty !== true) return done(1, NOT_FIRST_PARTY);
-  if (id === '?') { fail.push('the entry has no valid id'); return done(1, verdict()); }
+  if (doc.firstParty !== true) return done(1, `NOT FIRST PARTY ${label()}: the owner reads R2 and R3`);
+  if (id === null) { fail.push('the entry has no valid id'); return done(1, verdict()); }
   if (path.basename(entry) !== `${id}.json`) fail.push('the entry file name is not <id>.json');
 
   md.push(`### wasm-check ${nameOf(id)}@${nameOf(version)}`, '');
@@ -627,7 +629,8 @@ export function wasmCheck({ archive, built, entry, version }) {
   return done(0, `WASM-CHECK PASS ${id}@${version} sha256 ${archiveSha}`);
 }
 
-async function main(argv) {
+/** The command; returns the exit code. `check` and `write` replace wasmCheck and stdout (tests). */
+export async function main(argv, { check = wasmCheck, write = (s) => process.stdout.write(s) } = {}) {
   let o;
   try {
     o = parseArgs({ args: argv, strict: true, allowPositionals: false, options: {
@@ -635,12 +638,18 @@ async function main(argv) {
     } }).values;
   } catch { process.stderr.write(`${USAGE}\n`); return 2; }
   if (!o.archive || !o.built || !o.entry || !o.version || !VERSION_RE.test(o.version)) { process.stderr.write(`${USAGE}\n`); return 2; }
-  const r = wasmCheck(o);
+  let r;
+  try { r = check(o); } catch { write(`ERROR: ${fileLabel(o.entry, o.version)}: wasm-check failed\n`); return 1; }
   const text = `${r.lines.map((l) => printableLine(l)).join('\n')}\n`;
   if (o.out) {
-    try { fs.writeFileSync(o.out, text); } catch { process.stdout.write('ERROR: the --out file could not be written\n'); return 1; }
-    process.stdout.write(`${printableLine(r.lines.at(-1))}\n`);
-  } else process.stdout.write(text);
+    try { fs.writeFileSync(o.out, text); } catch {
+      // The verdict line names <id>@<version> as the check read it: WASM-CHECK PASS|FAIL <label>... or NOT FIRST PARTY <label>: ...
+      const m = /^(?:WASM-CHECK PASS|WASM-CHECK FAIL|NOT FIRST PARTY) ([^\s:]+)/.exec(printableLine(r.lines.at(-1)));
+      write(`ERROR: ${m ? m[1] : fileLabel(o.entry, o.version)}: the --out file could not be written\n`);
+      return 1;
+    }
+    write(`${printableLine(r.lines.at(-1))}\n`);
+  } else write(text);
   return r.code;
 }
 

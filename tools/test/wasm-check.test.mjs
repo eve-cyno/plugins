@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { after, describe, test } from 'node:test';
+import { main as wasmCheckMain } from '../wasm-check.mjs';
 import { zip } from './zipwrite.mjs';
 import { cleanup, run, sha, tempDir } from './trees.mjs';
 
@@ -66,9 +67,43 @@ describe('WC refusals', () => {
     for (const entry of [{ firstParty: false }, { firstParty: undefined }, { firstParty: 'true' }]) {
       const r = await check(fixture({ entry }));
       assert.equal(r.code, 1);
-      assert.equal(lastLine(r.stdout), 'NOT FIRST PARTY: the owner reads R2 and R3');
+      assert.equal(lastLine(r.stdout), `NOT FIRST PARTY ${ID}@${V}: the owner reads R2 and R3`);
       assert.ok(!/WASM-CHECK PASS/.test(r.stdout + r.stderr));
     }
+  });
+
+  test('WC-1b every non-PASS last line names <id>@<version>, from the entry file name when the entry names no valid id', async () => {
+    const unreadable = fixture();
+    fs.writeFileSync(unreadable.entry, '{ not json');
+    const noId = fixture({ entry: { id: 'Not A Valid Id' } });
+    const renamed = path.join(path.dirname(noId.entry), `${ID}.json`);
+    fs.renameSync(noId.entry, renamed);
+    const thirdNoId = fixture({ entry: { id: 7, firstParty: false } });
+    const renamed3 = path.join(path.dirname(thirdNoId.entry), `${ID}.json`);
+    fs.renameSync(thirdNoId.entry, renamed3);
+    for (const [f, re] of [
+      [unreadable, new RegExp(`^WASM-CHECK FAIL ${ID.replace(/\./g, '\\.')}@1\\.0\\.0: the entry file is not readable JSON$`)],
+      [{ ...noId, entry: renamed }, new RegExp(`^WASM-CHECK FAIL ${ID.replace(/\./g, '\\.')}@1\\.0\\.0: the entry has no valid id$`)],
+      [{ ...thirdNoId, entry: renamed3 }, new RegExp(`^NOT FIRST PARTY ${ID.replace(/\./g, '\\.')}@1\\.0\\.0: the owner reads R2 and R3$`)],
+    ]) {
+      const r = await check(f);
+      assert.equal(r.code, 1, r.stdout + r.stderr);
+      assert.match(lastLine(r.stdout), re);
+      assert.doesNotMatch(r.stdout, /\?@/, 'no line names the id ?');
+    }
+  });
+
+  test('WC-1c the ERROR lines name <id>@<version>: an --out file that cannot be written, and a check that throws', async () => {
+    const f = fixture();
+    const out = path.join(tempDir('wc-out'), 'missing', 'comment.md');
+    const r = await check(f, ['--out', out]);
+    assert.equal(r.code, 1, r.stdout + r.stderr);
+    assert.equal(lastLine(r.stdout), `ERROR: ${ID}@${V}: the --out file could not be written`);
+    const written = [];
+    const code = await wasmCheckMain(['--archive', f.archive, '--built', f.built, '--entry', f.entry, '--version', V],
+      { check: () => { throw new Error('boom'); }, write: (s) => written.push(s) });
+    assert.equal(code, 1);
+    assert.equal(written.join(''), `ERROR: ${ID}@${V}: wasm-check failed\n`);
   });
 
   test('WC-2 the archive SHA-256 differs from the entry version', async () => {

@@ -10,6 +10,9 @@
 //   leave them. --desktop-dir is needed for a vendor-only change (the vendor check); --wasm-comments lets the class wasm pass when the
 //   project account's newest WASM-CHECK verdict comment for each flagged version is PASS with its archive SHA-256. --archive-cache and --mirror-url go
 //   to check.mjs review unchanged.
+// Run it from the trusted worktree: before any request it checks that the checkout this file belongs to is clean (approved-base.mjs
+// trustedHead, as approved-base and verify-run do) and prints TRUSTED HEAD <T>; a dirty or non-trusted copy is an ERROR, since step 6
+// runs the check.mjs beside this file.
 // The checks, in order; an error ends the run, every other failure is a reason and the run goes on:
 //   1. the pull request is open, into main, at head <H>, from eve-cyno/plugins, and its author is the required reviewer of the
 //      environment `index` (login and id, compared in memory);
@@ -23,14 +26,16 @@
 //      disclaimer its base had (DISCLAIMERS, verbatim). Description, summary and categories edits otherwise pass;
 //   5. the `checks` job of the pull request's newest check run succeeded on <B> (tools/lib/prrun.mjs);
 //   6. the review classes, recomputed with this worktree's check.mjs review on the trees of <B> and <H>: only new, first-party,
-//      maintenance (vendor-only) and wasm (with --wasm-comments and a matching comment for each flagged version). The review runs
+//      maintenance (vendor-only) and wasm (with --wasm-comments and a matching comment for each flagged version: the newest
+//      project-account wasm-check verdict line naming that <id>@<version> (WASM-CHECK PASS, WASM-CHECK FAIL, NOT FIRST PARTY or
+//      ERROR:) is its PASS line with the archive SHA-256; a newer non-PASS line withdraws an older PASS). The review runs
 //      without --author: with it, every change to a first-party entry (which lists no maintainers, C3) is class identity (C14). Its
 //      maintainer check is held here instead: the author is the project account (1), every changed entry is first-party on both
 //      sides (4), and a removal, which review mode flags only under --author (the CI checks job refuses it too, C8), is a reason of
 //      its own (4). Review mode never runs C8, so the version rules are held in 4 as well. A change to the name, author, type,
 //      provenance repository or maintainers is still class identity (diff.mjs identityChanged);
 //   7. the reviewer's login and id are written nowhere in <H> (check-envs.mjs identityHits).
-// Verdicts (the last line): AUTO-MERGE ALLOWED <H> onto <B> (ENTRIES-ONLY|VENDOR-ONLY), exit 0; OWNER MERGE <reason>; <reason>...,
+// Output: TRUSTED HEAD <T> first, then the steps' lines. Verdicts (the last line): AUTO-MERGE ALLOWED <H> onto <B> (ENTRIES-ONLY|VENDOR-ONLY), exit 0; OWNER MERGE <reason>; <reason>...,
 // exit 3; ERROR: <one line>, exit 1; usage on stderr, exit 2. Every line is printable ASCII, and the reviewer's login and id are
 // never printed: each line has them replaced by <login> and <id>.
 import { execFile, spawnSync } from 'node:child_process';
@@ -39,6 +44,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
+import { trustedHead } from './approved-base.mjs';
 import { identityHits } from './check-envs.mjs';
 import { mergeScope, shown } from './merge-scope.mjs';
 import { writeCommitTree } from './lib/basetree.mjs';
@@ -61,6 +67,8 @@ const CHILD_TIMEOUT_MS = 30 * 60_000;
 const MAX_BUFFER = 64 * 1024 * 1024;
 const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const isId = (v) => Number.isSafeInteger(v) && v > 0;
+/** A wasm-check verdict line (tools/wasm-check.mjs, its last line) and the <id>@<version> it names. */
+const WASM_VERDICT = /^(?:WASM-CHECK PASS|WASM-CHECK FAIL|NOT FIRST PARTY|ERROR:) ([^\s:]+)/;
 
 /**
  * The known wordings of the Fenris Creations disclaimer, frozen: POLICY.md "Disclaimer" (DISCLAIMER, the text the real first-party
@@ -163,8 +171,13 @@ async function commentsOf(pr, env) {
   return { comments: out };
 }
 
-/** The verdict; returns the exit code. `out` and `err` take one line each. `vendorCheck` replaces the vendor-host run (tests). */
-export async function autoMerge(argv, { env = process.env, out = (l) => console.log(l), err = (l) => console.error(l), vendorCheck = null } = {}) {
+/**
+ * The verdict; returns the exit code. `out` and `err` take one line each. `trustedDir`: the trusted worktree, by default the checkout
+ * this file belongs to (whose check.mjs step 6 runs; tests pass another). `vendorCheck` replaces the vendor-host run (tests).
+ */
+export async function autoMerge(argv, {
+  env = process.env, out = (l) => console.log(l), err = (l) => console.error(l), trustedDir = path.dirname(TOOLS), vendorCheck = null,
+} = {}) {
   let o;
   try {
     o = parseArgs({
@@ -206,6 +219,10 @@ export async function autoMerge(argv, { env = process.env, out = (l) => console.
   let tmp = null;
 
   try {
+    // The trusted worktree, before any request: the check.mjs of step 6 is the one beside this file.
+    const t = trustedHead(trustedDir, env);
+    if (t.why) stop(`trusted worktree ${shown(trustedDir)} ${oneLine(t.why)}`);
+    say(`TRUSTED HEAD ${t.head}`);
     tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'auto-merge-'));
     // 1. The pull request. The reviewer first, so every later line can be masked.
     const r = await readReviewer('index', { env });
@@ -362,9 +379,9 @@ export async function autoMerge(argv, { env = process.env, out = (l) => console.
           const e = t === null ? null : parseJson(t);
           const v = e && isObj(e.value) && Array.isArray(e.value.versions) ? e.value.versions.find((x2) => isObj(x2) && x2.version === f.version) : null;
           const sha = v && typeof v.sha256 === 'string' && /^[0-9a-f]{64}$/.test(v.sha256) ? v.sha256 : null;
-          // The newest verdict for this version decides: a later FAIL withdraws an earlier PASS.
+          // The newest verdict for this version decides: a later FAIL, NOT FIRST PARTY or ERROR withdraws an earlier PASS.
           const head = `${f.id}@${f.version}`;
-          const newest = mine.findLast((l) => /^WASM-CHECK (?:PASS|FAIL) /.test(l) && l.split(' ')[2].replace(/:$/, '') === head);
+          const newest = mine.findLast((l) => WASM_VERDICT.exec(l)?.[1] === head);
           if (!sha || newest !== `WASM-CHECK PASS ${head} sha256 ${sha}`) {
             reason(`class wasm (no WASM-CHECK PASS comment for ${shown(f.id)}@${shown(f.version)})`);
           }

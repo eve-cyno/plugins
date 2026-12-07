@@ -159,14 +159,43 @@ function routes(r, { pr = {}, checks = 'success', logBase = r.B, comments = [], 
   return all;
 }
 
+/** A clean git checkout with one commit: the trusted worktree the in-process cases pass. { dir, head }. */
+function trustedRepo() {
+  const dir = tempDir('trusted');
+  git(dir, 'init', '-q', '-b', 'main');
+  fs.writeFileSync(path.join(dir, 'README.md'), 'trusted\n');
+  git(dir, 'add', '-A');
+  git(dir, 'commit', '-q', '-m', 'T');
+  return { dir, head: git(dir, 'rev-parse', 'HEAD') };
+}
+const TRUSTED = trustedRepo();
+
+/**
+ * A copy of this checkout's tools (and what check.mjs reads: schemas, vendor, package.json; node_modules linked, not copied) in a
+ * clean git checkout of its own, so the command runs from a trusted worktree whatever the state of this one. { dir, head, tool }.
+ */
+function toolRepo() {
+  const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..', '..');
+  const dir = tempDir('tools');
+  git(dir, 'init', '-q', '-b', 'main');
+  fs.cpSync(path.join(ROOT, 'tools'), path.join(dir, 'tools'), { recursive: true, filter: (src) => path.resolve(src) !== path.join(ROOT, 'tools', 'test') });
+  for (const d of ['schemas', 'vendor']) fs.cpSync(path.join(ROOT, d), path.join(dir, d), { recursive: true });
+  fs.copyFileSync(path.join(ROOT, 'package.json'), path.join(dir, 'package.json'));
+  fs.symlinkSync(path.join(ROOT, 'node_modules'), path.join(dir, 'node_modules'));
+  fs.appendFileSync(path.join(dir, '.git', 'info', 'exclude'), 'node_modules\n');
+  git(dir, 'add', '-A');
+  git(dir, 'commit', '-q', '-m', 'trusted');
+  return { dir, head: git(dir, 'rev-parse', 'HEAD'), tool: path.join(dir, 'tools', 'auto-merge.mjs') };
+}
+
 /** Runs the tool in this process: { code, out, err, last, reasons, calls }. */
-async function verdict(r, { args = [], desktop = false, vendorCheck, ...o } = {}) {
+async function verdict(r, { args = [], desktop = false, vendorCheck, trustedDir = TRUSTED.dir, ...o } = {}) {
   const { env, log } = stubEnv(BIN, routes(r, o), temps);
   const out = [];
   const err = [];
   const argv = ['--pr', String(PR), '--repo-dir', r.dir, '--head', r.H, '--archive-cache', CACHE, '--mirror-url', 'none',
     ...(desktop ? ['--desktop-dir', DESK] : []), ...args];
-  const code = await autoMerge(argv, { env, out: (l) => out.push(l), err: (l) => err.push(l), ...(vendorCheck ? { vendorCheck } : {}) });
+  const code = await autoMerge(argv, { env, trustedDir, out: (l) => out.push(l), err: (l) => err.push(l), ...(vendorCheck ? { vendorCheck } : {}) });
   const text = out.join('\n');
   SEEN.push(text, err.join('\n'));
   const last = out.at(-1) ?? '';
@@ -194,6 +223,7 @@ describe('auto-merge.mjs: allowed', () => {
     const v = await verdict(r);
     assert.equal(v.code, 0, `${v.out}\n${v.err}`);
     assert.equal(v.last, `AUTO-MERGE ALLOWED ${r.H} onto ${r.B} (ENTRIES-ONLY)`);
+    assert.equal(v.out.split('\n')[0], `TRUSTED HEAD ${TRUSTED.head}`, 'the trusted HEAD is the first line');
     for (const c of v.calls) assert.ok(c.includes('--hostname=github.com') && c.includes('--method=GET'), `a read-only call to github.com: ${c}`);
     assert.ok(v.calls.every((c) => c.at(-1).startsWith(`${R}/`)), 'every call names eve-cyno/plugins');
   });
@@ -532,6 +562,24 @@ describe('auto-merge.mjs: refusals (OWNER MERGE, exit 3)', () => {
     const ok2 = await verdict(r, { args: ['--wasm-comments'], comments: [comment(pass), comment(fail10)] });
     assert.equal(ok2.code, 0, `${ok2.out}\n${ok2.err}`);
   });
+  test('AM-wasm-withdrawn: a newer non-PASS wasm-check line for the same id@version withdraws an older PASS', async () => {
+    const r = repo({ head: { entries: [THIRD, fpEntry([VWASM])], files: vendorFiles(D0) } });
+    const pass = `report\n\nWASM-CHECK PASS ${FP}@1.0.0 sha256 ${sha(AWASM)}`;
+    const later = [
+      `NOT FIRST PARTY ${FP}@1.0.0: the owner reads R2 and R3`,
+      `ERROR: ${FP}@1.0.0: wasm-check failed`,
+      `ERROR: ${FP}@1.0.0: the --out file could not be written`,
+      `WASM-CHECK FAIL ${FP}@1.0.0: the archive is not readable`,
+    ];
+    for (const l of later) {
+      refused(await verdict(r, { args: ['--wasm-comments'], comments: [comment(pass), comment(l)] }), /^class wasm/);
+      const back = await verdict(r, { args: ['--wasm-comments'], comments: [comment(l), comment(pass)] });
+      assert.equal(back.code, 0, `${l}: a newer PASS decides: ${back.out}\n${back.err}`);
+      // Another version's line, or one that only shares a prefix, is not this version's verdict.
+      const other = await verdict(r, { args: ['--wasm-comments'], comments: [comment(pass), comment(l.replace(`${FP}@1.0.0`, `${FP}@1.0.01`))] });
+      assert.equal(other.code, 0, `${l}: ${other.out}\n${other.err}`);
+    }
+  });
   test('AM-identity: the reviewer\'s login written in the head', async () => {
     const r = repo({ head: { entries: [THIRD, fpEntry([V100], { description: `Ask ${REVIEWER.login} about it.` })], files: vendorFiles(D0) } });
     refused(await verdict(r), /^reviewer identity written at [0-9a-f]{40}$/);
@@ -546,6 +594,24 @@ describe('auto-merge.mjs: refusals (OWNER MERGE, exit 3)', () => {
 });
 
 describe('auto-merge.mjs: errors and the command line', () => {
+  test('AM-error-trusted: a trusted worktree that is dirty, not a top level or not a checkout is an error before any request', async () => {
+    const r = repo({ head: NEW_FP });
+    const dirty = trustedRepo();
+    fs.writeFileSync(path.join(dirty.dir, 'README.md'), 'changed\n');
+    const untracked = trustedRepo();
+    fs.writeFileSync(path.join(untracked.dir, 'new.txt'), 'x\n');
+    const sub = trustedRepo();
+    fs.mkdirSync(path.join(sub.dir, 'tools'));
+    const cases = [[dirty.dir, /not clean/], [untracked.dir, /not clean/], [path.join(sub.dir, 'tools'), /not the top level/], [tempDir('nogit'), /not a git checkout/]];
+    for (const [dir, why] of cases) {
+      const v = await verdict(r, { trustedDir: dir });
+      assert.equal(v.code, 1, `${dir}: ${v.out}`);
+      assert.match(v.last, /^ERROR: trusted worktree /);
+      assert.match(v.last, why);
+      assert.equal(v.out.split('\n').length, 1, 'nothing before the error');
+      assert.equal(v.calls.length, 0, 'no request before the trusted worktree is checked');
+    }
+  });
   test('AM-error-reviewer: the environment cannot be read', async () => {
     const r = repo({ head: NEW_FP });
     const v = await verdict(r, { drop: ['environments/index'] });
@@ -582,7 +648,7 @@ describe('auto-merge.mjs: errors and the command line', () => {
     process.env.TMPDIR = path.join(tempDir('notmp'), 'missing');
     let code;
     try {
-      code = await autoMerge(['--pr', String(PR), '--repo-dir', r.dir, '--head', r.H], { env, out: (l) => out.push(l), err: (l) => out.push(l) });
+      code = await autoMerge(['--pr', String(PR), '--repo-dir', r.dir, '--head', r.H], { env, trustedDir: TRUSTED.dir, out: (l) => out.push(l), err: (l) => out.push(l) });
     } finally {
       if (saved === undefined) delete process.env.TMPDIR; else process.env.TMPDIR = saved;
     }
@@ -620,13 +686,23 @@ describe('auto-merge.mjs: errors and the command line', () => {
     SEEN.push(short.stdout, short.stderr);
     assert.equal(short.code, 2, short.stderr);
   });
-  test('AM-cli-owner: run as a command, a refusal prints OWNER MERGE and exits 3', async () => {
+  test('AM-cli-owner: run as a command from a trusted worktree, a refusal prints TRUSTED HEAD, then OWNER MERGE, and exits 3', async () => {
     const r = repo({ head: { ...NEW_FP, files: { ...vendorFiles(D0), 'tools/x.mjs': 'export {};\n' } } });
     const { env } = stubEnv(BIN, routes(r), temps);
-    const c = await runTool('tools/auto-merge.mjs', ['--pr', String(PR), '--repo-dir', r.dir, '--head', r.H, '--archive-cache', CACHE, '--mirror-url', 'none'], { env });
+    const t = toolRepo();
+    const argv = [t.tool, '--pr', String(PR), '--repo-dir', r.dir, '--head', r.H, '--archive-cache', CACHE, '--mirror-url', 'none'];
+    const c = spawnSync(process.execPath, argv, { encoding: 'utf8', env });
     SEEN.push(c.stdout, c.stderr);
-    assert.equal(c.code, 3, c.stdout + c.stderr);
-    assert.match(c.stdout.trim().split('\n').at(-1), /^OWNER MERGE .*scope OWNER tools\/x\.mjs/);
+    assert.equal(c.status, 3, c.stdout + c.stderr);
+    const lines = c.stdout.trim().split('\n');
+    assert.equal(lines[0], `TRUSTED HEAD ${t.head}`, 'the trusted worktree is the checkout the tool runs from');
+    assert.match(lines.at(-1), /^OWNER MERGE .*scope OWNER tools\/x\.mjs/);
+    // The same copy with a changed tracked file: its check.mjs is not the trusted one.
+    fs.appendFileSync(path.join(t.dir, 'tools', 'check.mjs'), '\n');
+    const d = spawnSync(process.execPath, argv, { encoding: 'utf8', env });
+    SEEN.push(d.stdout, d.stderr);
+    assert.equal(d.status, 1, d.stdout + d.stderr);
+    assert.match(d.stdout.trim(), /^ERROR: trusted worktree .* is not clean/);
   });
   test('AM-no-identity-printed: no output of any case holds the reviewer\'s login or id', () => {
     assert.ok(SEEN.length > 40, `the cases above ran (${SEEN.length} outputs)`);
