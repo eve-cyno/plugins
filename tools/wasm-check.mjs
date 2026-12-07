@@ -22,18 +22,22 @@
 //     (compile, compileStreaming, instantiate, instantiateStreaming, new Module, new Instance) is listed with file:line, and its first
 //     argument must resolve to a *.wasm file of the archive: `fetch(<relative literal>)`, `fetch(new URL(<literal>,
 //     import.meta.url))`, `(await <that>).arrayBuffer()`, an identifier declared once (const/let/var, its initializer read whole
-//     across lines) to one of those or to a Module from another checked call site, or an `import <x> from '<relative>.wasm'`; the
-//     name may appear nowhere else but in loader arguments (no parameter, loop, catch or destructuring may rebind it). A plain
-//     relative fetch resolves from every base the script may run under: a page's own folder; for a Worker script (one that uses
-//     importScripts or sets self.onmessage, or the literal target of `new Worker`) and what it imports, the Worker's folder; for any
-//     other script, its folder and every page's folder. It must name a *.wasm of the archive from every base. No call site is FAIL;
-//   - FAIL anywhere in those files: `eval`, the Function constructor, WebAssembly used other than through a member name (alias,
-//     destructuring, computed member), a loader named but not called, a `WebAssembly` name built from strings, computed access on a
-//     global object, names written with \u or \x escapes or HTML character references, a <base> element, a code file in UTF-16 or
-//     with a NUL byte (the scan reads bytes), and code loaded from outside the archive: an importScripts, import, <script src> or
-//     Worker target that is not a literal naming a code file of the archive (an import may also name a *.wasm of it). A Worker from
-//     a non-literal URL is listed as a note, not a FAIL: the plugin CSP (eve-cyno-desktop host/src/plugincsp.ts) sets no worker-src,
-//     so Workers fall back to script-src 'self', which admits only the plugin's own archive files, and every one of those is scanned;
+//     across lines; a next line that does not clearly start a statement continues it) to one of those or to a Module from another
+//     checked call site, or an `import <x> from '<relative>.wasm'`; the name may appear nowhere else but as the whole first argument
+//     of a loader call or the X of `X.arrayBuffer()` that is that argument (no parameter, loop, catch, destructuring, assignment or
+//     use inside other arguments may rebind it), and never written with an escape or a character reference. A plain relative fetch
+//     resolves from every base the script may run under: a page's own folder; for a Worker script (one that uses importScripts or
+//     sets self.onmessage, or the literal target of `new Worker`) and what it imports, the Worker's folder; for any other script, its
+//     folder and every page's folder. It must name a *.wasm of the archive from every base. No call site is FAIL;
+//   - FAIL anywhere in those files: `eval`, the Function constructor, a `with (` statement, WebAssembly used other than through a
+//     member name (alias, destructuring, computed member), a loader named but not called, a `WebAssembly` name built from strings,
+//     computed access on a global object, names written with \u or \x escapes or HTML character references, a <base> element, a
+//     code file in UTF-16 or with a NUL byte (the scan reads bytes), and code loaded from outside the archive: an importScripts,
+//     import, <script src> or Worker target that is not a literal naming a code file of the archive (an import may also name a
+//     *.wasm of it). A Worker from a non-literal URL is listed as a note, not a FAIL: the plugin CSP (eve-cyno-desktop
+//     host/src/plugincsp.ts) sets no worker-src, so Workers fall back to script-src 'self', which admits only the plugin's own
+//     origin (no blob: or data:); the host serves a JavaScript MIME type only for .js and .mjs (host/src/loader.ts, its type table)
+//     with nosniff (host/src/plugins.ts), so a Worker can only run an archive .js or .mjs file, and every one of those is scanned;
 //   - FAIL in every archive file but *.wasm: the wasm magic number in base64 (any alignment), as a byte list (decimal or hex), or as
 //     an escaped string.
 // Output: markdown; its last line is `WASM-CHECK PASS <id>@<version> sha256 <archive sha>` (exit 0) or `WASM-CHECK FAIL
@@ -42,8 +46,9 @@
 // What it does not prove: that <dir> was built from the named source at the right commit with the README's command (the coordinator
 // does that build); that the source is what the plugin should do; anything the WebAssembly itself does (Go syscall/js and similar glue
 // reach JavaScript by reflection, which no scan of JavaScript text sees); obfuscated loads (String.fromCharCode, Function via
-// `.constructor`, destructuring rebinding) that evade a text scan; the wasm magic number written as a hex string, and WebAssembly
-// inside an inner zip or other compressed file of the archive. R3 is a heuristic over text, not a parse.
+// `.constructor`) that evade a text scan; the wasm magic number written as a hex string, and WebAssembly inside an inner zip or other
+// compressed file of the archive. R3 is a heuristic over text, not a parse: it guards our own first-party code against mistakes, not
+// against a hostile author, who could hide a load from any text scan.
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -145,8 +150,10 @@ function initializer(s, from) {
       let j = i + 1;
       for (;;) { while (j < s.length && /\s/.test(s[j])) j++; const k2 = skipComment(s, j); if (k2 === j) break; j = k2; }
       const next = s.slice(j, j + 12);
-      const continues = prev === '' || /[=+\-*/%&|^<>?:,.!~([{]/.test(prev) || /^[.?|&+\-*/%,([=<>^`:]/.test(next) || /^(?:in|instanceof)(?![\w$])/.test(next);
-      if (!continues) return out;
+      // Fail closed: only a line that clearly starts a statement (an identifier or keyword other than `in` and `instanceof`, a
+      // closing brace, or the end of the file) ends the initializer; any other start (`!=`, a literal, ...) continues it.
+      const starts = next === '' || (/^[A-Za-z_$}]/.test(next) && !/^(?:in|instanceof)(?![\w$])/.test(next));
+      if (prev !== '' && !/[=+\-*/%&|^<>?:,.!~([{]/.test(prev) && starts) return out;
     }
     out += c;
   }
@@ -226,10 +233,27 @@ function resolveArg(expr, ctx, depth = 0) {
   return { ok: false, why: 'an argument that does not resolve to a file of the archive' };
 }
 
+/** A name's whole-word occurrences (not after `.`). */
+const occurrences = (text, name) => [...text.matchAll(new RegExp(`(?<![\\w$.])${escRe(name)}(?![\\w$])`, 'g'))];
+
+/**
+ * The identifier that is the whole first argument `first` of a loader call (after `await` and wrapping parentheses), or the X of an
+ * `X.arrayBuffer()` that is that whole argument: {name, i (its index in `first`)}, or null.
+ */
+function wholeArgName(first) {
+  let e = bare(first);
+  const ab = /^([\s\S]+)\.arrayBuffer\s*\(\s*\)$/.exec(e);
+  if (ab) e = bare(ab[1]);
+  if (!/^[A-Za-z_$][\w$]*$/.test(e) || e === 'await') return null;
+  return { name: e, i: occurrences(first, e)[0].index };
+}
+
 /**
  * An identifier bound exactly once and never reassigned. Fail closed: besides its one declaration (`const|let|var <name> =` or
- * `import <name> from`), the name may appear only inside the first argument of a WebAssembly loader call; any other appearance (a
- * parameter, a `for`, `catch` or destructuring binding, an assignment, a use elsewhere, even in a comment) is a FAIL.
+ * `import <name> from`), the name may appear only as the whole first argument of a WebAssembly loader call (or as the X of an
+ * `X.arrayBuffer()` that is that whole argument); any other appearance (a parameter, a `for`, `catch` or destructuring binding, an
+ * assignment, a use elsewhere, inside a loader's other arguments, even in a comment) is a FAIL, and so is the name written with a
+ * unicode escape or a character reference anywhere (its count changes when they are decoded).
  */
 function resolveName(name, ctx, depth) {
   const n = escRe(name);
@@ -238,9 +262,11 @@ function resolveName(name, ctx, depth) {
   const imp = [...ctx.text.matchAll(new RegExp(`(?<![\\w$.])import\\s+(${n})\\s+from\\s*(['"])([^'"]*)\\2`, 'gd'))];
   if (decl.length + imp.length !== 1) return notBound;
   const at = (decl[0] ?? imp[0]).indices[1][0];
-  for (const m of ctx.text.matchAll(new RegExp(`(?<![\\w$.])${n}(?![\\w$])`, 'g'))) {
+  const raw = occurrences(ctx.text, name);
+  if (occurrences(ctx.decoded, name).length !== raw.length) return notBound;
+  for (const m of raw) {
     if (m.index === at) continue;
-    if (!ctx.argSpans.some(([s, e]) => m.index >= s && m.index < e)) return notBound;
+    if (!ctx.argNames.some((a) => a.name === name && a.i === m.index)) return notBound;
   }
   if (imp.length === 1) {
     const p = relPath(ctx.dir, imp[0][3]);
@@ -313,17 +339,23 @@ function refsOf(name, text, dir, bases) {
   return r;
 }
 
-/** Every pattern finding of one code file: [{line, what}]. Also fills `sites` with its WebAssembly call sites. */
-function scanCode(name, text, ctx, sites) {
-  const found = [];
-  const at = (i, what) => found.push({ line: lineAt(text, i), what });
-  // Escapes: a key name more often in the decoded text than in the raw one was written with escapes.
+/** A code file's text with \u and \x escapes (and, in a page or an SVG, character references) decoded. */
+function decodeEscapes(name, text) {
   let decoded = text.replace(/\\u\{([0-9a-fA-F]{1,6})\}|\\u([0-9a-fA-F]{4})|\\x([0-9a-fA-F]{2})/g,
     (_, a, b, c) => { const cp = parseInt(a ?? b ?? c, 16); return cp <= 0x10ffff ? String.fromCodePoint(cp) : _; });
   if (PAGE_EXT.test(name) || /\.svg$/i.test(name)) {
     decoded = decoded.replace(/&#[xX]([0-9a-fA-F]{1,6});?|&#([0-9]{1,7});?/g,
       (_, h, d) => { const cp = parseInt(h ?? d, h ? 16 : 10); return cp <= 0x10ffff ? String.fromCodePoint(cp) : _; });
   }
+  return decoded;
+}
+
+/** Every pattern finding of one code file: [{line, what}]. Also fills `sites` with its WebAssembly call sites. */
+function scanCode(name, text, ctx, sites) {
+  const found = [];
+  const at = (i, what) => found.push({ line: lineAt(text, i), what });
+  // Escapes: a key name more often in the decoded text than in the raw one was written with escapes.
+  const decoded = ctx.decoded;
   if (decoded !== text) {
     const count = (s) => { const m = {}; for (const x of s.matchAll(KEY_NAMES)) m[x[0]] = (m[x[0]] ?? 0) + 1; return m; };
     const raw = count(text), dec = count(decoded);
@@ -335,6 +367,8 @@ function scanCode(name, text, ctx, sites) {
   }
   for (const m of text.matchAll(/(?<![\w$-])eval(?![\w$])(?![ \t]+[A-Za-z])/g)) at(m.index, 'eval');
   for (const m of text.matchAll(/(?<![\w$])Function\s*(?:\(|\.\s*(?:apply|call|bind)\b)/g)) at(m.index, 'Function constructor');
+  // A with statement makes every name in its body a lookup this scan cannot follow (an object or a Proxy may answer it).
+  for (const m of text.matchAll(/(?<![\w$.])with\s*\(/g)) at(m.index, 'a with statement');
   for (const m of text.matchAll(/(?<![\w$])(?:globalThis|self|window|top|parent|frames|global)\s*\[|Reflect\s*\.\s*get\s*\(\s*(?:globalThis|self|window)\b/g)) {
     at(m.index, 'computed access on a global object');
   }
@@ -348,8 +382,10 @@ function scanCode(name, text, ctx, sites) {
   for (const x of r.workers) {
     if (x.kind === 'dynamic') {
       // Not FAIL: the plugin CSP (eve-cyno-desktop host/src/plugincsp.ts) sets no worker-src or child-src, so Workers fall back to
-      // script-src 'self', which admits only the plugin's own origin (its archive files) and no blob: or data: URL.
-      ctx.notes.push({ line: lineAt(text, x.i), what: 'a Worker from a URL that is not a literal (the plugin CSP admits only archive files; every archive script is scanned and may run as a Worker from its own folder)' });
+      // script-src 'self', which admits only the plugin's own origin and no blob: or data: URL. What limits a Worker to the scanned
+      // .js and .mjs files is that CSP together with the host's MIME table (host/src/loader.ts: a JavaScript type only for .js and
+      // .mjs, application/octet-stream for unknown names) and nosniff on every plugin file (host/src/plugins.ts).
+      ctx.notes.push({ line: lineAt(text, x.i), what: 'a Worker from a URL that is not a literal (the plugin CSP and the host MIME types admit only archive .js and .mjs files; every one is scanned and may run as a Worker from its own folder)' });
       continue;
     }
     if (x.targets === null || !x.targets.every((p) => ctx.isCode(p))) outside(x.i);
@@ -557,8 +593,12 @@ export function wasmCheck({ archive, built, entry, version }) {
     const plainBases = PAGE_EXT.test(c.name) ? [c.dir]
       : workers.has(c.name) && !pageLoaded.has(c.name) ? [...new Set([c.dir, ...wd])]
         : [...new Set([c.dir, ...pageDirs, ...wd])];
-    const ctx = { text: c.text, dir: c.dir, plainBases, wasm, isCode, notes: [], refs: refsOf(c.name, c.text, c.dir, plainBases),
-      argSpans: loaderCalls(c.text).map((x) => [x.open, x.open + (x.args === null ? 0 : topLevel(x.args, ',')[0].length)]) };
+    const ctx = { text: c.text, decoded: decodeEscapes(c.name, c.text), dir: c.dir, plainBases, wasm, isCode, notes: [],
+      refs: refsOf(c.name, c.text, c.dir, plainBases),
+      argNames: loaderCalls(c.text).flatMap((x) => {
+        const w = x.args === null ? null : wholeArgName(topLevel(x.args, ',')[0]);
+        return w === null ? [] : [{ name: w.name, i: x.open + w.i }];
+      }) };
     for (const f of scanCode(c.name, c.text, ctx, sites)) findings.push({ name: c.name, ...f });
     for (const n of ctx.notes) notes.push({ name: c.name, ...n });
   }
