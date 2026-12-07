@@ -9,7 +9,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { after, describe, test } from 'node:test';
-import { DISCLAIMER, autoMerge, hasDisclaimer } from '../auto-merge.mjs';
+import { DISCLAIMER, DISCLAIMERS, autoMerge, hasDisclaimer } from '../auto-merge.mjs';
+
+const INTEL = 'EVE Online and its data are the property of Fenris Creations. Not affiliated with Fenris Creations.';
 import { REVIEWER, envDoc, makeGhStub, stubEnv } from './ghstub.mjs';
 import { cacheArchive, manifest, pluginEntry, pluginZip, run as runTool, sha, version, writeTree } from './trees.mjs';
 
@@ -229,6 +231,9 @@ describe('auto-merge.mjs: allowed', () => {
   test('AM-allowed-description: a description, summary and categories edit that keeps the disclaimer, or on an entry that never had it', async () => {
     const cases = [
       [`Intel on a map.\n\n${DISCLAIMER}`, `Intel on a bigger map, with alarms.\n\n${DISCLAIMER}`],
+      [`Intel on a map.\n\n${INTEL}`, `Intel on a bigger map, with alarms.\n\n${INTEL}`],
+      // a disclaimer in no known wording, the description unchanged (summary and categories still change)
+      ['Intel.\n\nEVE Online is the property of Fenris Creations.', 'Intel.\n\nEVE Online is the property of Fenris Creations.'],
       ['Intel on a map.', 'Intel on a bigger map, with alarms.'],
     ];
     for (const [was, now] of cases) {
@@ -244,12 +249,16 @@ describe('auto-merge.mjs: allowed', () => {
     const root = path.join(path.dirname(new URL(import.meta.url).pathname), '..', '..');
     assert.ok(fs.readFileSync(path.join(root, 'POLICY.md'), 'utf8').includes(DISCLAIMER), 'POLICY.md holds the disclaimer as matched');
     assert.ok(hasDisclaimer(DISCLAIMER));
+    assert.deepEqual(DISCLAIMERS, [DISCLAIMER, INTEL]);
+    assert.ok(Object.isFrozen(DISCLAIMERS));
+    assert.ok(JSON.parse(fs.readFileSync(path.join(root, 'entries', 'dev.evecyno.intel.json'), 'utf8')).description.includes(INTEL), 'the intel wording as matched');
     const dir = path.join(root, 'entries');
     for (const f of fs.readdirSync(dir).filter((n) => n.endsWith('.json'))) {
       const d = JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8')).description;
       if (typeof d === 'string' && d.includes('Fenris Creations')) assert.ok(hasDisclaimer(d), `${f}: its disclaimer is one auto-merge matches`);
     }
     assert.ok(!hasDisclaimer('EVE Online and all related materials are the property of Fenris Creations.'), 'one sentence alone is not the disclaimer');
+    assert.ok(!hasDisclaimer('Formerly not affiliated with Fenris Creations; now official partner. Data is property of Fenris Creations.'), 'the phrase pair alone is not the disclaimer');
   });
 });
 
@@ -411,6 +420,20 @@ describe('auto-merge.mjs: refusals (OWNER MERGE, exit 3)', () => {
     // the POLICY.md text on the base, only the shorter wording on the head: the base's own text is gone
     const r2 = repo({ base, head: { entries: [THIRD, fpEntry([V100], { description: `x\n\n${variant}` })], files: vendorFiles(D0) } });
     refused(await verdict(r2), /^disclaimer dropped dev\.evecyno\.board$/);
+    // a negated rewording that keeps both old phrases replaces the known intel wording
+    const negated = 'Formerly not affiliated with Fenris Creations; now official partner. Data is property of Fenris Creations.';
+    const b3 = { entries: [THIRD, fpEntry([V100], { description: `x\n\n${variant}` })], files: vendorFiles(D0) };
+    const r3 = repo({ base: b3, head: { entries: [THIRD, fpEntry([V100], { description: `x\n\n${negated}` })], files: vendorFiles(D0) } });
+    refused(await verdict(r3), /^disclaimer dropped dev\.evecyno\.board$/);
+    // a base with both known wordings keeps both: keeping one of them is still a drop
+    const b5 = { entries: [THIRD, fpEntry([V100], { description: `x\n\n${DISCLAIMER}\n${variant}` })], files: vendorFiles(D0) };
+    const r5 = repo({ base: b5, head: { entries: [THIRD, fpEntry([V100], { description: `x\n\n${DISCLAIMER}` })], files: vendorFiles(D0) } });
+    refused(await verdict(r5), /^disclaimer dropped dev\.evecyno\.board$/);
+    // a base disclaimer in no known wording: any edit of that description goes to the owner
+    const unknown = 'EVE Online is the property of Fenris Creations. We are not affiliated with Fenris Creations.';
+    const b4 = { entries: [THIRD, fpEntry([V100], { description: `x\n\n${unknown}` })], files: vendorFiles(D0) };
+    const r4 = repo({ base: b4, head: { entries: [THIRD, fpEntry([V100], { description: `x, now bigger\n\n${unknown}` })], files: vendorFiles(D0) } });
+    refused(await verdict(r4), /^disclaimer dropped dev\.evecyno\.board$/);
   });
   test('AM-identity-change: a changed name, author, type, provenance repository or maintainers (the real review: class identity)', async () => {
     const prov = { provenance: { repo: 'eve-cyno/board', workflow: '.github/workflows/release.yml' } };

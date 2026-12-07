@@ -20,7 +20,7 @@
 //      as at the merge base; revoked.json is unchanged; and for every changed entry at both <H> and the merge base: the version rules
 //      pass (entries.mjs checkVersionRules, C8: no merged version removed or edited; unlisting one is allowed), `source` and
 //      `provenance` (repo, workflow, added or dropped) are unchanged, and a first-party description keeps the Fenris Creations
-//      disclaimer its base had (DISCLAIMER). Description, summary and categories edits otherwise pass;
+//      disclaimer its base had (DISCLAIMERS, verbatim). Description, summary and categories edits otherwise pass;
 //   5. the `checks` job of the pull request's newest check run succeeded on <B> (tools/lib/prrun.mjs);
 //   6. the review classes, recomputed with this worktree's check.mjs review on the trees of <B> and <H>: only new, first-party,
 //      maintenance (vendor-only) and wasm (with --wasm-comments and a matching comment for each flagged version). The review runs
@@ -63,18 +63,30 @@ const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const isId = (v) => Number.isSafeInteger(v) && v > 0;
 
 /**
- * The Fenris Creations disclaimer as POLICY.md "Disclaimer" writes it, the text the real first-party entries end their description
- * with. hasDisclaimer also takes the shorter wording of entries/dev.evecyno.intel.json ("EVE Online and its data are the property of
- * Fenris Creations. Not affiliated with Fenris Creations."): a description holds the disclaimer when it holds this exact text, or both
- * of its phrases "property of Fenris Creations" and "not affiliated with Fenris Creations" (that one in any letter case). A base
- * description with the exact text keeps the exact text.
+ * The known wordings of the Fenris Creations disclaimer, frozen: POLICY.md "Disclaimer" (DISCLAIMER, the text the real first-party
+ * entries end their description with) and the shorter wording of entries/dev.evecyno.intel.json. hasDisclaimer: a description holds
+ * one of them verbatim.
  */
 export const DISCLAIMER = 'EVE Online and all related materials are the property of Fenris Creations. EVE-Cyno is not affiliated with Fenris Creations.';
-export const hasDisclaimer = (d) => typeof d === 'string'
-  && (d.includes(DISCLAIMER) || (/property of Fenris Creations/.test(d) && /not affiliated with Fenris Creations/i.test(d)));
-/** The head description `now` lost the disclaimer of the base description `was`: the exact POLICY.md text, or any wording of it. */
-const disclaimerDropped = (was, now) => (hasDisclaimer(was) && !hasDisclaimer(now))
-  || (typeof was === 'string' && was.includes(DISCLAIMER) && !(typeof now === 'string' && now.includes(DISCLAIMER)));
+export const DISCLAIMERS = Object.freeze([
+  DISCLAIMER,
+  'EVE Online and its data are the property of Fenris Creations. Not affiliated with Fenris Creations.',
+]);
+export const hasDisclaimer = (d) => typeof d === 'string' && DISCLAIMERS.some((w) => d.includes(w));
+/** A Fenris Creations mention that reads like a disclaimer ("property of", "not affiliated"), in any wording. */
+const disclaimerLike = (d) => /Fenris Creations/i.test(d) && /property of|not affiliated/i.test(d);
+/**
+ * The head description `now` dropped the disclaimer of the base description `was`. Each known wording the base holds verbatim must
+ * stay verbatim on the head; a base that reads like a disclaimer in no known wording keeps its whole description unchanged; a base
+ * with neither is not checked. This is a check against an accidental drop, not a proof of meaning: a negating frame written around
+ * the exact text still passes, and the owner's review of the entry stays the guard for that.
+ */
+const disclaimerDropped = (was, now) => {
+  if (typeof was !== 'string') return false;
+  const known = DISCLAIMERS.filter((w) => was.includes(w));
+  if (known.length > 0) return known.some((w) => !(typeof now === 'string' && now.includes(w)));
+  return disclaimerLike(was) && now !== was;
+};
 
 class Stop extends Error {}
 
