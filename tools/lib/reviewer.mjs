@@ -31,7 +31,7 @@ export function reviewerOf(doc) {
 export async function readReviewer(name, opts) {
   if (name !== 'index' && name !== 'mirror') return { error: `environment ${oneLine(name)} is not index or mirror` };
   const r = await getJson(`repos/${REPO}/environments/${name}`, opts);
-  if (r.error) return { error: r.error };
+  if (r.error) return r;
   const who = reviewerOf(r.value);
   return who.error ? { error: `environment ${name}: ${who.error}` } : { ...who, doc: r.value };
 }

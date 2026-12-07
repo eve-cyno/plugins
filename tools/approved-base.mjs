@@ -15,7 +15,7 @@
 // - the compare status of <A> to <B> (GET .../compare/<A>...<B>) and the compare view to read.
 // - from the command line, the trusted worktree is the checkout this tool runs from (its top level, read with git, clean in
 //   git status, untracked files included, and no tracked file marked assume-unchanged or skip-worktree in git ls-files -v): <A>
-//   must be its HEAD <T>, else NO APPROVAL before the compare request (line
+//   must be its HEAD <T>, else NO APPROVAL before the compare request (or, with --repo-dir, the recovery below; line
 //   A MATCHES TRUSTED HEAD when it is); a dirty or unreadable trusted worktree is an ERROR before any request; a FIRST PUBLISH prints
 //   TRUSTED HEAD <T> (that <T> is <X>, the newest commit read in full, stays the owner's check). The CI callers pass no trusted worktree.
 // The reviewer is the only required reviewer of environment index, read now from GitHub (tools/lib/reviewer.mjs); no login or id is
@@ -28,8 +28,17 @@
 //   <names> (anything else) or RANGE REFUSED vendor+<tool> (a vendor/ change beside tools/vendor-host.mjs, tools/base-tree.mjs,
 //   tools/lib/basetree.mjs or tools/lib/gitsafe.mjs: NO APPROVAL), with a NOTE line before it naming the changed entries that are not
 //   firstParty: true at <B>. Without --repo-dir the output is as it was before the RANGE line.
+// - the recovery, with --repo-dir, when <A> is not <T> (docs/RUNBOOK.md): <T> must be an ancestor of <A> (else NO APPROVAL, always);
+//   verify-run (tools/verify-run.mjs) then runs read-only for <A> (no ledger line, nothing moved) and its reason decides. It would
+//   pass: NO APPROVAL (run it and move the trusted worktree first). The API or the live index cannot be read, the run was cancelled
+//   after its upload, or a newer run uploaded: A UNVERIFIED <A> and verify-run's verdict line (option 1). Any other verdict: the
+//   verdict line and NO APPROVAL (stop: the owner decides), unless --owner-agreed names <A> exactly, after the owner's
+//   "agree failed <A>": A FAILED <A> and the verdict line. Going on prints T <T> with <T>'s run page (the ledger's newest line, read
+//   only from --ledger, default ~/.local/state/eve-cyno/plugins-verified.tsv), still checks compare <A>...<B>, and reads the range
+//   and the compare view from <T>: <T>...<B>. --owner-agreed that is not the current <A> is NO APPROVAL; it is never stored.
 //
-// Usage: node tools/approved-base.mjs --run <run id> [--repo-dir <checkout>]   (run from the trusted worktree)
+// Usage: node tools/approved-base.mjs --run <run id> [--repo-dir <checkout>] [--ledger <file>] [--owner-agreed <A 40 hex>]
+//   (run from the trusted worktree)
 // Exit 0: <A> found, the trusted worktree's HEAD, and <B> is ahead of it or identical (and the range not REFUSED); 1: NO APPROVAL
 // (RANGE REFUSED and <A> not the trusted HEAD included), NOT A
 // FIRST PUBLISH (no <A>, but a run has an approved index and a successful sign: its signed head may have gone live, as recovery R2
@@ -37,6 +46,7 @@
 // successful sign; allowed only under the runbook's first-publish rule).
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -299,12 +309,18 @@ export function rangeOf({ repoDir, A, B, env }) {
   return { lines, refused: null };
 }
 
+/** verify-run's reasons that let a publish go on from <T> while <A> is unverified (option 1): nothing says <A>'s upload went wrong. */
+const OPTION_1 = new Set(['unreadable', 'cancelled', 'newer-upload']);
+
 /**
  * Finds <A> for run `runId`. `env` is the environment gh and git run with. `repoDir`: a checkout holding <A> and <B>, in which the
  * RANGE line of <A>...<B> is read (rangeOf); null: no RANGE line, the output as before. `trustedDir`: the trusted worktree (the CLI
  * passes the checkout it runs from), whose HEAD <T> <A> must be (trustedHead, read before any request); null: no such check (CI).
+ * When <A> is not <T> and `repoDir` is given, the recovery (docs/RUNBOOK.md): `ledger` (the verified-run ledger, read only) names
+ * <T>'s run; `ownerAgreed` (40 hex, or null) is the <A> the owner agreed to go on from after a stop, for this call only; `verify`:
+ * test options passed to verifyRun (prefix, keyFiles, pace).
  */
-export async function approvedBase({ runId, env, repoDir = null, trustedDir = null }) {
+export async function approvedBase({ runId, env, repoDir = null, trustedDir = null, ledger = null, ownerAgreed = null, verify = {} }) {
   const lines = [];
   const done = (code, line) => { if (line) lines.push(line); return { code, lines }; };
   const opts = { env };
@@ -351,9 +367,18 @@ export async function approvedBase({ runId, env, repoDir = null, trustedDir = nu
 
       const A = run.head_sha;
       lines.push(`A ${A} from ${label(run)}: ${oneLine(run.html_url ?? '')}`);
-      if (T !== null) {
-        if (A !== T) return done(1, `NO APPROVAL: ${A} is not the trusted worktree's commit ${T}`);
+      if (ownerAgreed !== null && ownerAgreed !== A) {
+        return done(1, `NO APPROVAL: --owner-agreed ${oneLine(ownerAgreed)} is not <A> ${A}: it names the current <A> exactly, for that run's approval only`);
+      }
+      let base = A; // the start of the range to read: <A>, or <T> when <A> is unverified (the recovery)
+      if (T !== null && A === T) {
         lines.push('A MATCHES TRUSTED HEAD');
+      } else if (T !== null && repoDir === null) {
+        return done(1, `NO APPROVAL: ${A} is not the trusted worktree's commit ${T}`);
+      } else if (T !== null) {
+        const r = await recover({ run, A, T, runId, env, repoDir, trustedDir, ledger, ownerAgreed, verify, lines, opts });
+        if (r.stop) return done(1, r.stop);
+        base = T;
       }
       lines.push('Confirm on that run page that the index approval shown is your own and that its commit is A.');
       const cmp = await getJson(`${R}/compare/${A}...${B}`, opts);
@@ -363,13 +388,13 @@ export async function approvedBase({ runId, env, repoDir = null, trustedDir = nu
       if (status !== 'ahead' && status !== 'identical') {
         return done(1, `NO APPROVAL: compare ${A}...${B} is ${oneLine(status ?? 'no status')}: <B> does not descend from <A>`);
       }
-      lines.push(`Read every change other than the entries/<id>.json files and revoked.json (anything else in entries/ too): https://${HOST}/${REPO}/compare/${A}...${B}`);
+      lines.push(`Read every change other than the entries/<id>.json files and revoked.json (anything else in entries/ too): https://${HOST}/${REPO}/compare/${base}...${B}`);
       if (repoDir === null) return done(0);
-      const rg = rangeOf({ repoDir, A, B, env });
-      if (rg.why) return done(1, `ERROR: range ${A}...${B} in ${shown(repoDir)}: ${oneLine(rg.why)}`);
+      const rg = rangeOf({ repoDir, A: base, B, env });
+      if (rg.why) return done(1, `ERROR: range ${base}...${B} in ${shown(repoDir)}: ${oneLine(rg.why)}`);
       lines.push(...rg.lines);
       if (rg.refused) {
-        return done(1, `NO APPROVAL: ${A}...${B} changes vendor/ and ${rg.refused.join(' ')}: the tool change must first reach <A> `
+        return done(1, `NO APPROVAL: ${base}...${B} changes vendor/ and ${rg.refused.join(' ')}: the tool change must first reach <A> `
           + 'through an approved run whose sign and upload succeeded, and the vendor/ change comes in a later run (docs/RUNBOOK.md step 5)');
       }
       return done(0);
@@ -390,12 +415,58 @@ export async function approvedBase({ runId, env, repoDir = null, trustedDir = nu
   }
 }
 
-const USAGE = 'usage: node tools/approved-base.mjs --run <run id> [--repo-dir <checkout>]';
+/**
+ * The recovery when <A> is not the trusted HEAD <T> (docs/RUNBOOK.md): { stop } (the last line) or {} with its lines pushed onto
+ * `lines` (go on with the range <T>...<B>). <T> must be an ancestor of <A>, always; then verify-run runs read-only for <A> and its
+ * reason decides: a pass is refused (verify it and move the trusted worktree first); option 1 (OPTION_1) prints A UNVERIFIED <A>;
+ * any other verdict stops, unless `ownerAgreed` is <A> (the owner's "agree failed <A>"): then A FAILED <A>. Going on needs <T>'s run,
+ * named by the ledger's newest line, read now and on <T>.
+ */
+async function recover({ run, A, T, runId, env, repoDir, trustedDir, ledger, ownerAgreed, verify, lines, opts }) {
+  if (!isCommit(repoDir, A, env)) return { stop: `ERROR: ${A} is not a commit in ${shown(repoDir)}` };
+  if (!isCommit(repoDir, T, env)) return { stop: `ERROR: the trusted HEAD ${T} is not a commit in ${shown(repoDir)}` };
+  const anc = git(repoDir, ['merge-base', '--is-ancestor', T, A], env);
+  if (anc.why && anc.status === 1) return { stop: `NO APPROVAL: ${A} is not the trusted worktree's commit ${T}, and ${T} is not an ancestor of it: no recovery` };
+  if (anc.why) return { stop: `ERROR: git merge-base in ${shown(repoDir)}: ${oneLine(anc.why)}` };
+  if (ledger === null) return { stop: `ERROR: ${A} is not the trusted worktree's commit ${T}, and no ledger is named to find <T>'s run` };
+  const { verifyRun, newestVerified } = await import('./verify-run.mjs');
+  const v = await verifyRun({ ...verify, runId: run.id, env, repoDir, trustedDir, ledger, first: false, readOnly: true, exceptRun: runId });
+  const verdict = `verify-run ${v.lines.at(-1) ?? 'printed nothing'}`;
+  if (v.reason === 'pass') {
+    return { stop: `NO APPROVAL: verify-run would pass for ${label(run)} (${oneLine(v.lines.at(-1))}): run tools/verify-run.mjs for it and move `
+      + `the trusted worktree to ${A} first (docs/RUNBOOK.md), then start again` };
+  }
+  if (OPTION_1.has(v.reason)) {
+    lines.push(`A UNVERIFIED ${A}`, verdict);
+  } else if (ownerAgreed === A) {
+    lines.push(`A FAILED ${A}`, verdict);
+  } else {
+    lines.push(verdict);
+    return { stop: `NO APPROVAL: ${label(run)} at ${A} does not pass verify-run, and not for a reason the runbook lets a publish go on from: `
+      + `stop; the owner decides, and only the owner's "agree failed ${A}" lets --owner-agreed ${A} go on (docs/RUNBOOK.md)` };
+  }
+  const why = (w) => ({ stop: `NO APPROVAL: the run of the trusted HEAD ${T} cannot be identified: ${w}` });
+  const n = newestVerified(ledger);
+  if (n.why) return why(`ledger ${shown(ledger)} ${n.why}`);
+  if (n.commit !== T) return why(`the ledger's newest line names run ${n.run} at ${n.commit}, not ${T}`);
+  const got = await getJson(`${R}/actions/runs/${n.run}`, opts);
+  if (got.error) return why(oneLine(got.error));
+  const t = got.value;
+  if (!isObj(t) || t.id !== n.run) return why(`the answer for run ${n.run} is not that run`);
+  const off = notOnMain(t) || notOwnRun(t);
+  if (off) return why(`run ${n.run}: ${off}`);
+  if (t.head_sha !== T) return why(`${label(t)}: its commit is ${oneLine(t.head_sha)}, not ${T}`);
+  lines.push(`T ${T} from ${label(t)}: https://${HOST}/${REPO}/actions/runs/${t.id}`);
+  return {};
+}
+
+const USAGE = 'usage: node tools/approved-base.mjs --run <run id> [--repo-dir <checkout>] [--ledger <file>] [--owner-agreed <A 40 hex>]';
 
 async function main(argv) {
   let a;
   try {
-    a = parseArgs({ args: argv, strict: true, allowPositionals: false, options: { run: { type: 'string' }, 'repo-dir': { type: 'string' } } }).values;
+    a = parseArgs({ args: argv, strict: true, allowPositionals: false,
+      options: { run: { type: 'string' }, 'repo-dir': { type: 'string' }, ledger: { type: 'string' }, 'owner-agreed': { type: 'string' } } }).values;
   } catch (e) {
     process.stderr.write(`${oneLine(e.message)}\n${USAGE}\n`);
     return 2;
@@ -413,9 +484,19 @@ async function main(argv) {
       return 2;
     }
   }
+  const agreed = a['owner-agreed'];
+  if (agreed !== undefined && !SHA_RE.test(agreed)) {
+    process.stderr.write(`--owner-agreed must name <A> as 40 lower-case hex\n${USAGE}\n`);
+    return 2;
+  }
+  if (a.ledger !== undefined && (a.ledger === '' || a.ledger.startsWith('-'))) {
+    process.stderr.write(`--ledger must name a file\n${USAGE}\n`);
+    return 2;
+  }
+  const ledger = path.resolve(a.ledger ?? path.join(os.homedir(), '.local/state/eve-cyno/plugins-verified.tsv'));
   // The trusted worktree is the checkout this file belongs to (trustedHead refuses a folder that is not its top level).
   const trustedDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-  const r = await approvedBase({ runId: Number(a.run), env: process.env, repoDir: dir ?? null, trustedDir });
+  const r = await approvedBase({ runId: Number(a.run), env: process.env, repoDir: dir ?? null, trustedDir, ledger, ownerAgreed: agreed ?? null });
   process.stdout.write(`${r.lines.join('\n')}\n`);
   return r.code;
 }

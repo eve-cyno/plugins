@@ -9,6 +9,7 @@ import { spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { after, before, describe, test } from 'node:test';
 import { verifyRun } from '../verify-run.mjs';
+import { approvedBase } from '../approved-base.mjs';
 import { indexKeys, pacer, sha256 } from '../lib/indexbuild.mjs';
 import { throwawaySigner } from '../lib/throwaway.mjs';
 import { REVIEWER, envDoc, makeGhStub, stubEnv } from './ghstub.mjs';
@@ -44,7 +45,7 @@ const T_TREE = { entries: [pluginEntry([V100])], revoked: [GONE], files: { 'pack
 const B_TREE = { entries: [pluginEntry([V110, V100]), themeEntry([VDUSK])], revoked: [GONE], files: { 'package-lock.json': '{"lockfileVersion":3}\n' } };
 
 let W, P, server, current = null, onLive = null, onRequest = null, signer, PUB, BIN;
-let repo, TREV, BREV, SREV, trustedT, trustedS, trustedB;
+let repo, TREV, BREV, SREV, CREV, trustedT, trustedS, trustedB;
 const live = {}; // name -> { objects, generated, headSha }
 
 async function publish(name, tree) {
@@ -109,6 +110,9 @@ before(async () => {
   trustedT = trustedAt(TREV);
   trustedS = trustedAt(SREV);
   trustedB = trustedAt(BREV);
+  // <C>: the commit of a later run under review (approved-base's recovery), one empty commit after <B> on main.
+  git(repo, 'commit', '-q', '--allow-empty', '-m', 'C');
+  CREV = git(repo, 'rev-parse', 'HEAD');
 
   await publish('B', B_TREE);
   await publish('MISS', { ...B_TREE, entries: [pluginEntry([V100]), themeEntry([VDUSK])] });
@@ -310,5 +314,161 @@ describe('verify-run', () => {
     assert.equal((await run('tools/verify-run.mjs', [])).code, 2);
     assert.equal((await run('tools/verify-run.mjs', ['--run', 'x', '--repo-dir', W, '--ledger', path.join(W, 'l.tsv')])).code, 2);
     assert.equal((await run('tools/verify-run.mjs', ['--run', '1', '--repo-dir', W, '--ledger', path.join(W, 'l.tsv'), '--prefix', P])).code, 2);
+  });
+});
+
+// AB-recover-*: approved-base with a trusted worktree at <T> while <A>, the newest approved run that signed and uploaded, is a later
+// commit: verify-run runs read-only for <A> and its reason decides. Option 1 (an API or live index that cannot be read, a run cancelled
+// after its upload, a newer upload) goes on with the range <T>...<C> (A UNVERIFIED); any other FAIL stops unless --owner-agreed names
+// <A> (A FAILED); a verify-run that would pass is refused (run it and move the worktree first); a <T> that is not an ancestor of <A> is
+// refused always. <A> is run 4242 at <B>, the run under review is run 4400 at <C>, <T>'s run is 4100 (the ledger's newest line).
+const U_ID = 4400;
+const underRun = () => theRun({ id: U_ID, head_sha: CREV, status: 'waiting', conclusion: null, created_at: '2026-12-09T10:00:00Z' });
+const UNDER_JOBS = [['build', 'success'], ['sign', null], ['sign-test', 'skipped'], ['upload', null], ['verify', null]];
+const PUBLISH_LIST = `GET ${R}/actions/workflows/publish.yml/runs?per_page=100`;
+const RESIGN_LIST = `GET ${R}/actions/workflows/resign.yml/runs?per_page=100`;
+function abRoutes(spec) {
+  const r = routes(spec);
+  const older = theRun({ id: 4100, head_sha: TREV, created_at: '2026-12-01T10:00:00Z' });
+  const all = [underRun(), spec.run ?? theRun(), older, ...(spec.newer ?? []).map((n) => n.run)];
+  r[PUBLISH_LIST] = { stdout: page(all.filter((x) => x.path.endsWith('publish.yml'))) };
+  r[RESIGN_LIST] = { stdout: page(all.filter((x) => x.path.endsWith('resign.yml'))) };
+  r[`GET ${R}/actions/runs/${U_ID}`] = { stdout: underRun() };
+  r[`GET ${R}/actions/runs/${U_ID}/approvals`] = { stdout: [] };
+  r[JOBS(U_ID)] = { stdout: jobs(U_ID, UNDER_JOBS) };
+  r[`GET ${R}/actions/runs/4100`] = { stdout: older };
+  r[`GET ${R}/compare/${BREV}...${CREV}`] = { stdout: { status: 'ahead' } };
+  for (const n of spec.newer ?? []) r[`GET ${R}/actions/runs/${n.run.id}/approvals`] = { stdout: [] };
+  return r;
+}
+async function ab({ spec = {}, objects = live.B.objects, trusted = trustedT, ledger = ledgerWith(`${oldLine()}\n`), ownerAgreed = null, keyFiles = [PUB], edge = {}, patch = null } = {}) {
+  serve(objects, edge);
+  const before = fs.readFileSync(ledger, 'utf8');
+  const head = git(trusted, 'rev-parse', 'HEAD');
+  const rs = abRoutes(spec);
+  patch?.(rs);
+  const { env } = stubEnv(BIN, rs, temps);
+  const r = await approvedBase({ runId: U_ID, env, repoDir: repo, trustedDir: trusted, ledger, ownerAgreed, verify: { prefix: P, keyFiles, pace: pacer(1000, 10) } });
+  const text = r.lines.join('\n');
+  assert.doesNotMatch(text, NAMES_REVIEWER, "the reviewer's login and id are never printed");
+  assert.equal(fs.readFileSync(ledger, 'utf8'), before, 'the read-only verify-run writes no ledger line');
+  assert.equal(git(trusted, 'rev-parse', 'HEAD'), head, 'nothing moves');
+  assert.doesNotMatch(text, /^VERIFIED /m);
+  return { ...r, text };
+}
+const RANGE_T = () => `Read every change other than the entries/<id>.json files and revoked.json (anything else in entries/ too): https://github.com/eve-cyno/plugins/compare/${TREV}...${CREV}`;
+/** Option 1 or an owner-agreed stop: exit 0, `mark` <A>, the verdict, <T>'s run page, compare <A>...<C> still checked, range <T>...<C>. */
+const goesOn = (r, mark, verdict) => {
+  assert.equal(r.code, 0, r.text);
+  assert.ok(r.lines.includes(`${mark} ${BREV}`), r.text);
+  const v = r.lines.findIndex((l) => l.startsWith('verify-run '));
+  assert.ok(v > r.lines.indexOf(`${mark} ${BREV}`), r.text);
+  assert.match(r.lines[v], verdict, r.text);
+  assert.ok(r.lines.includes(`T ${TREV} from run 4100 (publish.yml, created 2026-12-01T10:00:00Z): https://github.com/eve-cyno/plugins/actions/runs/4100`), r.text);
+  assert.ok(r.lines.includes(`compare ${BREV}...${CREV}: ahead`), r.text);
+  assert.ok(r.lines.includes(RANGE_T()), r.text);
+  assert.ok(!r.text.includes(`compare/${BREV}...${CREV}`), r.text);
+  assert.match(r.lines.at(-1), /^RANGE OWNER .*package-lock\.json/, 'the wider range feeds rangeOf');
+  assert.doesNotMatch(r.text, /A MATCHES TRUSTED HEAD/);
+};
+/** A stop: exit 1, the verdict printed, then NO APPROVAL naming the owner's phrase; no range. */
+const stops = (r, verdict) => {
+  assert.equal(r.code, 1, r.text);
+  assert.match(r.lines.at(-2), /^verify-run FAIL: /, r.text);
+  assert.match(r.lines.at(-2), verdict, r.text);
+  assert.match(r.lines.at(-1), new RegExp(`^NO APPROVAL: .*stop.*agree failed ${BREV}`), r.text);
+  assert.doesNotMatch(r.text, /A UNVERIFIED|A FAILED|^RANGE |^compare /m);
+};
+const MIRROR_503 = (rs) => { rs[`GET ${R}/environments/mirror`] = { stderr: 'gh: Service Unavailable (HTTP 503)\n', exit: 1 }; };
+const otherKey = () => { const f = path.join(tempDir('vr-key'), 'o.pub'); fs.writeFileSync(f, throwawaySigner().pubText); return f; };
+
+describe('approved-base recovery (verify-run read-only for <A>)', () => {
+  test('AB-recover-a-api: the API cannot be read (503): A UNVERIFIED, range <T>...<C>', async () => {
+    goesOn(await ab({ patch: MIRROR_503 }), 'A UNVERIFIED', /^verify-run ERROR: .*environments\/mirror.*503/);
+  });
+  test('AB-recover-a-live: the live index cannot be read now (an archive answers 503): A UNVERIFIED', async () => {
+    goesOn(await ab({ edge: { [`v1/archives/${sha(A110)}.zip`]: { status: 503 } } }), 'A UNVERIFIED', /^verify-run ERROR: verify-live could not read the live index now/);
+  });
+  test('AB-recover-b-cancelled: the run was cancelled after its upload: A UNVERIFIED', async () => {
+    const spec = { run: theRun({ conclusion: 'cancelled' }), jobList: GOOD_JOBS.map(([n, c]) => [n, n === 'verify' ? 'cancelled' : c]) };
+    goesOn(await ab({ spec }), 'A UNVERIFIED', /^verify-run FAIL: .*job verify concluded cancelled/);
+  });
+  test('AB-recover-a-head: the live head cannot be read now (index.json answers 503): A UNVERIFIED', async () => {
+    goesOn(await ab({ edge: { 'v1/index.json': { status: 503 } } }), 'A UNVERIFIED', /^verify-run ERROR: the live index cannot be read now/);
+  });
+  test('AB-recover-b-cancelled-checks: a run cancelled after its upload still stops on any other check (its catalog, a red verify)', async () => {
+    const cancelledJobs = (verify) => GOOD_JOBS.map(([n, c]) => [n, n === 'verify' ? verify : c]);
+    stops(await ab({ spec: { run: theRun({ conclusion: 'cancelled' }), jobList: cancelledJobs('cancelled') }, objects: live.MISS.objects }), /live catalog is not/);
+    stops(await ab({ spec: { run: theRun({ conclusion: 'cancelled' }), jobList: cancelledJobs('failure') } }), /job verify concluded failure/);
+  });
+  test('AB-recover-c-newer: a newer run uploaded before verify-run: A UNVERIFIED', async () => {
+    const spec = { newer: [newerRun([['check', 'success'], ['sign', 'success'], ['upload', 'failure']])] };
+    goesOn(await ab({ spec }), 'A UNVERIFIED', /^verify-run FAIL: run 4300 .*is later and has an upload not skipped/);
+  });
+  test('AB-recover-stop-verify-job: a red verify job on a completed run stops', async () => {
+    const spec = { run: theRun({ conclusion: 'failure' }), jobList: GOOD_JOBS.map(([n, c]) => [n, n === 'verify' ? 'failure' : c]) };
+    stops(await ab({ spec }), /job verify concluded failure/);
+  });
+  test('AB-recover-stop-cancelled-running: verify cancelled on a run that is not cancelled stops', async () => {
+    stops(await ab({ spec: { jobList: GOOD_JOBS.map(([n, c]) => [n, n === 'verify' ? 'cancelled' : c]) } }), /job verify concluded cancelled/);
+  });
+  test('AB-recover-stop-catalog: a live catalog that is not <A>\'s stops', async () => stops(await ab({ objects: live.MISS.objects }), /live catalog is not/));
+  test('AB-recover-stop-live-head: a live head that does not verify with the pinned key stops, with its reason', async () => {
+    stops(await ab({ keyFiles: [otherKey()] }), /the live index does not verify/);
+  });
+  test('AB-recover-stop-not-the-runs: a live head older than the run stops', async () => {
+    stops(await ab({ spec: { run: theRun({ run_started_at: '2099-01-01T00:00:00Z' }) } }), /it is not this run's/);
+  });
+  test('AB-recover-stop-mirror: no mirror approval stops', async () => stops(await ab({ spec: { approvals: [approval(['index'])] } }), /mirror/));
+  test('AB-recover-stop-replay: a replayed head stops', async () => {
+    stops(await ab({ ledger: ledgerWith(`${oldLine()}\n${ledgerLine(live.B.generated)}\n`) }), /replay/);
+  });
+  test('AB-recover-agreed: --owner-agreed <A> on a stop: A FAILED, range <T>...<C>', async () => {
+    const spec = { run: theRun({ conclusion: 'failure' }), jobList: GOOD_JOBS.map(([n, c]) => [n, n === 'verify' ? 'failure' : c]) };
+    goesOn(await ab({ spec, ownerAgreed: BREV }), 'A FAILED', /^verify-run FAIL: .*job verify concluded failure/);
+    goesOn(await ab({ objects: live.MISS.objects, ownerAgreed: BREV }), 'A FAILED', /^verify-run FAIL: the live catalog is not/);
+  });
+  test('AB-recover-wrong-sha: --owner-agreed that is not the current <A> is refused before verify-run', async () => {
+    for (const wrong of ['f'.repeat(40), TREV, CREV]) {
+      const r = await ab({ ownerAgreed: wrong, spec: { run: theRun({ conclusion: 'failure' }), jobList: GOOD_JOBS.map(([n, c]) => [n, n === 'verify' ? 'failure' : c]) } });
+      assert.equal(r.code, 1, r.text);
+      assert.equal(r.lines.at(-1), `NO APPROVAL: --owner-agreed ${wrong} is not <A> ${BREV}: it names the current <A> exactly, for that run's approval only`);
+      assert.doesNotMatch(r.text, /^verify-run /m);
+    }
+  });
+  test('AB-recover-agreed-no-op: --owner-agreed on an option-1 case changes nothing', async () => {
+    const without = await ab({ patch: MIRROR_503 });
+    const withFlag = await ab({ patch: MIRROR_503, ownerAgreed: BREV });
+    assert.equal(withFlag.code, without.code);
+    assert.deepEqual(withFlag.lines, without.lines);
+    assert.ok(withFlag.lines.includes(`A UNVERIFIED ${BREV}`), withFlag.text);
+  });
+  test('AB-recover-not-ancestor: a trusted HEAD that is not an ancestor of <A> is refused, with and without the flag', async () => {
+    for (const ownerAgreed of [null, BREV]) {
+      const r = await ab({ trusted: trustedS, ownerAgreed, patch: MIRROR_503 });
+      assert.equal(r.code, 1, r.text);
+      assert.equal(r.lines.at(-1), `NO APPROVAL: ${BREV} is not the trusted worktree's commit ${SREV}, and ${SREV} is not an ancestor of it: no recovery`);
+      assert.doesNotMatch(r.text, /^verify-run /m);
+    }
+  });
+  test('AB-recover-pass: verify-run would pass for <A>: refused, run it and move the trusted worktree first', async () => {
+    for (const ownerAgreed of [null, BREV]) {
+      const r = await ab({ ownerAgreed });
+      assert.equal(r.code, 1, r.text);
+      assert.match(r.lines.at(-1), new RegExp(`^NO APPROVAL: verify-run would pass for run ${RUN_ID} .*: run tools/verify-run\\.mjs for it and move the trusted worktree to ${BREV} first`), r.text);
+      assert.doesNotMatch(r.text, /A UNVERIFIED|A FAILED/);
+    }
+  });
+  test('AB-recover-no-t-run: <T>\'s run cannot be identified (the ledger\'s newest line names another commit): refused', async () => {
+    const line = ['VERIFIED', 'run', 4100, 'commit', SREV, 'generated', '2026-01-01T00:00:00.000Z', 'head-sha256', 'e'.repeat(64)].join('\t');
+    const r = await ab({ patch: MIRROR_503, ledger: ledgerWith(`${line}\n`) });
+    assert.equal(r.code, 1, r.text);
+    assert.match(r.lines.at(-1), new RegExp(`^NO APPROVAL: the run of the trusted HEAD ${TREV} cannot be identified: `), r.text);
+    const other = await ab({ patch: (rs) => { MIRROR_503(rs); rs[`GET ${R}/actions/runs/4100`] = { stdout: theRun({ id: 4100, head_sha: SREV }) }; } });
+    assert.equal(other.code, 1, other.text);
+    assert.match(other.lines.at(-1), /cannot be identified: .*its commit is/, other.text);
+  });
+  test('VR-cancelled: verify-run itself still fails a run cancelled after its upload', async () => {
+    fails(await verify({ spec: { run: theRun({ conclusion: 'cancelled' }), jobList: GOOD_JOBS.map(([n, c]) => [n, n === 'verify' ? 'cancelled' : c]) } }), /job verify concluded cancelled/);
   });
 });

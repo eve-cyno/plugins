@@ -374,9 +374,28 @@ run page).
    approval shown is your own.
    The tool checks that the `<A>` it prints is the trusted worktree's commit (`A MATCHES TRUSTED HEAD`); with `FIRST PUBLISH` it
    prints `TRUSTED HEAD <T>`, and that `<T>` is `<X>`, the newest `read in full` record, stays the owner's check. When `<A>` is not
-   `<T>`, stop: either the worktree was not moved after the last approved run (the coordinator runs `tools/verify-run.mjs` for that
-   run, "Publishing" step 4, moves the worktree on its `VERIFIED` line, then starts again at step 1), or that run does not pass
-   verify-run (no approval).
+   `<T>`, the tool decides by the recovery below: if verify-run would pass for `<A>`, the worktree was not moved after the last
+   approved run (no approval: the coordinator runs `tools/verify-run.mjs` for that run, "Publishing" step 4, moves the worktree on
+   its `VERIFIED` line, then starts again at step 1); otherwise the run is unverified or failed, and only the recovery's cases go on.
+   **Recovery: `<A>` uploaded but is not the trusted worktree's commit.** The worktree moves only on a verify-run PASS, so a run that
+   uploaded but never passes verify-run would block every later publish. With `--repo-dir`, `approved-base.mjs` then:
+   - refuses, always (with or without `--owner-agreed`), when `<T>` is not an ancestor of `<A>`;
+   - runs verify-run's checks for `<A>` read-only (no ledger line, nothing moved) and prints its verdict as a `verify-run ` line;
+   - refuses when verify-run would pass (run it and move the trusted worktree to `<A>` first);
+   - goes on, with `A UNVERIFIED <A>`, only when the API or the live index cannot be read (`ERROR`), when `<A>`'s run was cancelled
+     after its upload, or when a newer run uploaded before verify-run ran (option 1);
+   - stops on every other verdict (a red `verify` job on a completed run, a live head that does not verify with the pinned key or
+     is not the run's, a live catalog that is not `<A>`'s, a replay, a missing `mirror` approval, a local `ERROR`, anything
+     unclassified): `NO APPROVAL` with the reason. A stop means the coordinator asks the owner before any new dispatch. The owner
+     reads the verdict line and, to go on from that run, types `agree failed <A 40-hex>` in the coordinator's chat; the coordinator
+     then runs the tool again with `--owner-agreed <A 40-hex>`, which prints `A FAILED <A>`. The flag must name the current `<A>`
+     exactly (else `NO APPROVAL`), covers that run's approval only, is never kept or reused, and changes nothing outside a stop.
+   Going on, the tool prints `T <T>` with `<T>`'s run page (the run on the ledger's newest line, `--ledger`, default
+   `~/.local/state/eve-cyno/plugins-verified.tsv`, read only; a run that cannot be identified is `NO APPROVAL`), still checks
+   `compare <A>...<B>` (`<B>` must descend from `<A>`), and reads the range and the compare view from `<T>`: `<T>...<B>`, with the
+   `NOTE`, the vendor refusal and the first-publish rules as above. In step 3 the ledger's newest line then names `<T>`, not `<A>`.
+   The approval message names why `<A>` is unverified or failed (verify-run's verdict line) and gives two links: `<T>`'s run page and
+   the compare view `<T>...<B>`.
    The agents' token cannot write an approval record or change who may approve, so an approval by the owner's account means the
    owner approved, on his phone.
 3. **Check against the ledger (no replay).** GitHub's run history can be deleted (by a workflow with `actions: write`, or by the
@@ -572,7 +591,9 @@ approval holds the `index-sign` group, and how long a pending approval stays ope
 
 Before any `target: test` dispatch, the coordinator runs `tools/verify-run.mjs` ("Publishing", step 4) for the newest production
 run if it has not passed yet: a later run with an `upload` that was not skipped, a test run's included, makes verify-run fail
-closed for it, and then only the next production run can be verified and move the trusted worktree.
+closed for it. The next production publish then goes on from the trusted worktree's commit with `A UNVERIFIED <A>` (the recovery
+of "Before every index and mirror approval", step 2: a newer upload), and only a later production run can be verified and move
+the trusted worktree.
 
 **The proof run after the one-approval change** (a coordinator step once that pull request has merged, the trusted worktree has
 moved to its merge commit and the token step is done): the coordinator dispatches `gh workflow run publish.yml --repo

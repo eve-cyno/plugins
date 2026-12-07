@@ -30,6 +30,8 @@
 // Caveat: trustedHead proves the tracked files of the trusted worktree only. Ignored files are not looked at, node_modules above
 // all, and this tool loads ajv and semver from there (through tools/lib/indexbuild.mjs and tools/lib/entries.mjs): <T> is no proof
 // of those packages; the worktree's own npm ci --ignore-scripts after the owner read the lock is.
+// approved-base.mjs runs these checks read-only (readOnly: no ledger line, no move commands) for <A> when <A> is not <T>, and reads
+// the verdict's reason (see verifyRun) to tell a run it may go on from (option 1) from one that stops.
 // Exit 0: PASS; 1: FAIL: <reason> (a check did not hold) or ERROR: <reason> (something could not be read); 2: usage.
 import fs from 'node:fs';
 import os from 'node:os';
@@ -58,10 +60,10 @@ function newestLine(text) {
   const f = lines.at(-1).split('\t');
   const ok = f.length === LEDGER_WORDS.length && LEDGER_WORDS.every((w, i) => w === null || f[i] === w)
     && /^[1-9][0-9]{0,15}$/.test(f[2]) && /^[0-9a-f]{40}$/.test(f[4]) && ISO_RE.test(f[6]) && HEX64.test(f[8]);
-  return ok ? { generated: f[6] } : { why: 'its newest line is not a VERIFIED line of this tool' };
+  return ok ? { run: Number(f[2]), commit: f[4], generated: f[6] } : { why: 'its newest line is not a VERIFIED line of this tool' };
 }
 
-/** The ledger before any request: { exists, generated? } or { why }. */
+/** The ledger before any request: { exists, run?, commit?, generated? } or { why }. */
 function readLedger(ledger, first) {
   let st = null;
   try { st = fs.lstatSync(ledger); } catch (e) { if (e.code !== 'ENOENT') return { why: `cannot be read (${e.code ?? 'error'})` }; }
@@ -69,8 +71,11 @@ function readLedger(ledger, first) {
   if (first) return { why: 'exists: --first only when there is no ledger yet' };
   if (!st.isFile()) return { why: 'is not a regular file' };
   const n = newestLine(fs.readFileSync(ledger, 'utf8'));
-  return n.why ? { why: n.why } : { exists: true, generated: n.generated };
+  return n.why ? { why: n.why } : { exists: true, ...n };
 }
+
+/** The ledger's newest VERIFIED line, read only: { exists: true, run, commit, generated } or { why } (approved-base's recovery). */
+export const newestVerified = (ledger) => readLedger(ledger, false);
 
 /** A path as one shell word: unquoted when it holds only safe characters. */
 const shellWord = (p) => (/^[A-Za-z0-9_./+-]+$/.test(p) ? p : `'${p.replace(/'/g, "'\\''")}'`);
@@ -112,7 +117,7 @@ function verifyLive({ prefix, keyFiles, env }) {
  * The later-runs check for run `u`: { count } or { why } (a FAIL) or { error }. The run must be listed itself, so a list that does
  * not reach it cannot hide a later run.
  */
-async function laterUploads(u, opts) {
+async function laterUploads(u, opts, exceptRun = null) {
   const runs = await listRuns(opts);
   for (const x of runs) if (!ISO_RE.test(x.created_at)) return { error: `listed run ${x.id} has a created_at that is not an ISO time` };
   if (!runs.some((x) => x.id === u.id)) return { error: `${label(u)} is not among the listed runs of publish.yml and resign.yml, so no later run can be ruled out` };
@@ -120,8 +125,9 @@ async function laterUploads(u, opts) {
   const newer = runs.filter((x) => x.id !== u.id && (Date.parse(x.created_at) > at || (Date.parse(x.created_at) === at && x.id > u.id)));
   for (const x of newer) {
     const js = await getAll(`${R}/actions/runs/${x.id}/jobs?filter=all&per_page=100`, 'jobs', opts);
-    if (js.error) return { error: js.error };
-    const up = js.items.find((j) => !isObj(j) || (j.name === 'upload' && j.conclusion !== 'skipped'));
+    if (js.error) return js;
+    // exceptRun: the run approved-base is asked about, whose upload is still waiting for that approval.
+    const up = js.items.find((j) => !isObj(j) || (j.name === 'upload' && j.conclusion !== 'skipped' && !(x.id === exceptRun && j.conclusion === null)));
     if (up) {
       return { why: `${wfOf(x) ? label(x) : `run ${x.id}`} is later and has an upload not skipped (${oneLine(isObj(up) ? up.conclusion ?? 'not concluded' : 'unreadable')}): the live index may be its; a run with target test counts too, then verify the next production run instead` };
     }
@@ -130,24 +136,31 @@ async function laterUploads(u, opts) {
 }
 
 /**
- * The checks of the header for run `runId`: { code, lines }. `env`: the environment gh and git run with; `repoDir`: a checkout holding
- * <T> and <B>; `trustedDir`: the trusted worktree (the CLI passes the checkout it runs from); `ledger`: the ledger file; `first`: the
- * ledger may be missing. For tests only: `prefix` (a local server), `keyFiles` (throwaway public keys), `now` and `pace`.
+ * The checks of the header for run `runId`: { code, lines, reason }. `env`: the environment gh and git run with; `repoDir`: a checkout
+ * holding <T> and <B>; `trustedDir`: the trusted worktree (the CLI passes the checkout it runs from); `ledger`: the ledger file;
+ * `first`: the ledger may be missing. `reason` classifies the verdict for approved-base's recovery: 'pass'; 'unreadable' (the API or
+ * the live index could not be read); 'cancelled' (the run was cancelled after its upload, so job verify did not run to its end);
+ * 'newer-upload' (a later run has an upload not skipped); 'local' (a local check: the trusted worktree, the ledger, the keys);
+ * 'unclassified' (every other FAIL or ERROR). `readOnly` (approved-base only): run every check but write no ledger line and print no
+ * move commands; a run cancelled after its upload is reported only once every other check held, and a pass is VERIFIABLE, not
+ * VERIFIED. `exceptRun`: a later run whose upload has not concluded yet is no refusal (the run waiting for approved-base's answer).
+ * For tests only: `prefix` (a local server), `keyFiles` (throwaway public keys), `now` and `pace`.
  */
-export async function verifyRun({ runId, env, repoDir, trustedDir, ledger, first = false, prefix = PREFIXES.production, keyFiles = [], now = Date.now, pace = pacer() }) {
+export async function verifyRun({ runId, env, repoDir, trustedDir, ledger, first = false, readOnly = false, exceptRun = null, prefix = PREFIXES.production, keyFiles = [], now = Date.now, pace = pacer() }) {
   const lines = [];
-  const done = (code, line) => { if (line) lines.push(oneLine(line)); return { code, lines }; };
-  const fail = (why) => done(1, `FAIL: ${why}`);
-  const error = (why) => done(1, `ERROR: ${why}`);
+  const done = (code, line, reason) => { if (line) lines.push(oneLine(line)); return { code, lines, reason }; };
+  const fail = (why, reason = 'unclassified') => done(1, `FAIL: ${why}`, reason);
+  const error = (why, reason = 'unclassified') => done(1, `ERROR: ${why}`, reason);
   const opts = { env };
-  if (printableLine(trustedDir) !== trustedDir) return error('the trusted worktree\'s path is not printable ASCII, so the move commands cannot be printed');
+  if (readOnly && first) return error('--first writes a ledger, and a read-only check writes none', 'local');
+  if (printableLine(trustedDir) !== trustedDir) return error('the trusted worktree\'s path is not printable ASCII, so the move commands cannot be printed', 'local');
   const t = trustedHead(trustedDir, env);
-  if (t.why) return error(`trusted worktree ${oneLine(trustedDir)} ${oneLine(t.why)}`);
+  if (t.why) return error(`trusted worktree ${oneLine(trustedDir)} ${oneLine(t.why)}`, 'local');
   const T = t.head;
   const led = readLedger(ledger, first);
-  if (led.why) return error(`ledger ${oneLine(ledger)} ${led.why}`);
+  if (led.why) return error(`ledger ${oneLine(ledger)} ${led.why}`, 'local');
   const ik = indexKeys(keyFiles);
-  if (ik.why) return error(ik.why);
+  if (ik.why) return error(ik.why, 'local');
   const work = fs.mkdtempSync(path.join(os.tmpdir(), 'evecyno-verify-run-'));
   try {
     // 1. The run.
@@ -162,25 +175,33 @@ export async function verifyRun({ runId, env, repoDir, trustedDir, ledger, first
     const B = u.head_sha;
     lines.push(`B ${B} from ${label(u)}`);
     const index = await readReviewer('index', opts);
-    if (index.error) return error(index.error);
+    if (index.error) throw index;
     const s = await reviewRun(u, index.id, opts);
     if (s.why) return fail(`${label(u)}: ${s.why}`);
-    if (s.sign || s.upload || s.verify) return fail(`${label(u)}: ${s.sign || s.upload || s.verify}`);
+    // Cancelled after its upload: sign and upload succeeded and job verify did not run to its end. A read-only check goes on, so
+    // every other check still holds or stops, and reports it last.
+    const cancelled = u.conclusion === 'cancelled' && !s.sign && !s.upload && /^job verify concluded (cancelled|skipped)$/.test(s.verify);
+    let deferred = null;
+    if (cancelled && readOnly) deferred = `${label(u)}: ${s.verify}`;
+    else if (cancelled) return fail(`${label(u)}: ${s.verify}`, 'cancelled');
+    else if (s.sign || s.upload || s.verify) return fail(`${label(u)}: ${s.sign || s.upload || s.verify}`);
     const mirror = await readReviewer('mirror', opts);
-    if (mirror.error) return error(mirror.error);
+    if (mirror.error) throw mirror;
     const ap = await getJson(`${R}/actions/runs/${runId}/approvals`, opts);
     if (ap.error) throw ap;
     if (!Array.isArray(ap.value)) return error(`${R}/actions/runs/${runId}/approvals: the answer is not a list`);
     const mirrored = ap.value.some((a) => isObj(a) && a.state === 'approved' && isObj(a.user) && a.user.id === mirror.id
       && Array.isArray(a.environments) && a.environments.some((e) => isObj(e) && e.name === 'mirror'));
     if (!mirrored) return fail(`${label(u)}: no approval of mirror by the environment's reviewer`);
-    lines.push('run: attempt 1, index and mirror approved by their reviewers (logins and ids not printed), sign, upload and verify succeeded');
+    lines.push(deferred
+      ? `run: attempt 1, index and mirror approved by their reviewers (logins and ids not printed), sign and upload succeeded; cancelled, so job verify did not run to its end`
+      : 'run: attempt 1, index and mirror approved by their reviewers (logins and ids not printed), sign, upload and verify succeeded');
 
     // 2. No later upload (checked again once the live index is read).
     const later = async (when) => {
-      const n = await laterUploads(u, opts);
-      if (n.error) return error(n.error);
-      if (n.why) return fail(n.why);
+      const n = await laterUploads(u, opts, exceptRun);
+      if (n.error) return error(n.error, n.unreadable ? 'unreadable' : 'unclassified');
+      if (n.why) return fail(n.why, 'newer-upload');
       lines.push(`later runs ${when}: ${n.count}, none with an upload`);
       return null;
     };
@@ -196,7 +217,7 @@ export async function verifyRun({ runId, env, repoDir, trustedDir, ledger, first
 
     // 4. The live head.
     const l = await readLive({ prefix, keys: ik.keys, pace });
-    if (l.status === 'unreadable') return error(`the live index cannot be read now (${l.why}); run again later`);
+    if (l.status === 'unreadable') return error(`the live index cannot be read now (${l.why}); run again later`, 'unreadable');
     if (l.status !== 'ok') return fail(`the live index does not verify: ${l.status === 'missing' ? 'index.json answers 404' : l.why}`);
     const generated = l.head.generated;
     const gen = Date.parse(generated), started = Date.parse(u.run_started_at);
@@ -217,7 +238,7 @@ export async function verifyRun({ runId, env, repoDir, trustedDir, ledger, first
     const v = await verifyLive({ prefix, keyFiles, env });
     if (v.why) return error(v.why);
     if (v.code === 2) return error(`verify-live refused its arguments: ${v.last}`);
-    if (v.code === 1 && v.last.startsWith('FAIL unreadable ')) return error(`verify-live could not read the live index now (${v.last}); run again later`);
+    if (v.code === 1 && v.last.startsWith('FAIL unreadable ')) return error(`verify-live could not read the live index now (${v.last}); run again later`, 'unreadable');
     if (v.code !== 0) return fail(`verify-live exited ${v.code}: ${v.last}`);
     if (v.last !== `LIVE VERIFIED ${prefix} generated ${generated}`) return fail(`verify-live read another head than the one checked here: ${v.last}`);
     lines.push(`verify-live: ${v.last}`);
@@ -228,6 +249,10 @@ export async function verifyRun({ runId, env, repoDir, trustedDir, ledger, first
     // 7. No replay.
     if (led.exists && !(Date.parse(led.generated) < gen)) {
       return fail(`replay: the ledger's newest line has generated ${led.generated}, not older than the live head's ${generated}`);
+    }
+    if (readOnly) {
+      if (deferred) return fail(deferred, 'cancelled');
+      return done(0, `VERIFIABLE run ${runId} commit ${B} generated ${generated} head-sha256 ${headSha}`, 'pass');
     }
 
     const verified = `VERIFIED run ${runId} commit ${B} generated ${generated} head-sha256 ${headSha}`;
@@ -249,9 +274,9 @@ export async function verifyRun({ runId, env, repoDir, trustedDir, ledger, first
     }
     lines.push(`git -C ${w} rev-parse HEAD   # must print ${B}`);
     lines.push(`git -C ${w} status --porcelain`);
-    return done(0);
+    return done(0, null, 'pass');
   } catch (e) {
-    return error(oneLine(e && e.error ? e.error : e));
+    return error(oneLine(e && e.error ? e.error : e), e && e.unreadable === true ? 'unreadable' : 'unclassified');
   } finally {
     fs.rmSync(work, { recursive: true, force: true });
   }
