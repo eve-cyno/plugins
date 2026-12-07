@@ -56,8 +56,8 @@ checkout under review is only ever named as `--repo-dir`, `--dir` or `--repo`, n
 happen). The tools import `ajv` and `semver` from the `node_modules` beside them, which git ignores, so neither `rev-parse HEAD`
 nor `status --porcelain` proves those packages: only an `npm ci --ignore-scripts` from a lock the owner read does. An npm command
 in `<checkout>` installs or runs what the commit checked out there names (its lock file, its scripts), a commit under review
-included. `npm ci` runs only in the trusted worktree (with `--ignore-scripts`, after the owner read the lock) and in throwaway worktrees,
-such as the one a change is made and tested in. It moves only to a commit the owner has read: never to the commit under review while
+included. `npm ci` runs only in the trusted worktree (with `--ignore-scripts`, after the owner read the lock) and in throwaway worktrees
+of this repository, on the workstation, such as the one a change is made and tested in. It moves only to a commit the owner has read: never to the commit under review while
 he reads it (the vendor check of "Owner steps before the first production publish", step 0.2, reads that commit's tree from the
 unmoved worktree). To set it up at `<X>`, and to move it to a later commit read in full once the coordinator has recorded the
 owner's `read in full` message (step 4 of "Before every index and mirror approval"):
@@ -307,8 +307,8 @@ Result: 2026-11-19, on `target: test` run 44491400412 (commit `6925bbf`) waiting
 This comes before **every** approval of `index` and `mirror`: both workflows, both targets (a `target: test` run has a `mirror`
 approval only). A production run asks for both at the same time, and the owner approves both in one dialog (step 7), after one
 reading. The coordinator runs steps 1 to 3, its part of step 4 (the vendor check, the record and the move) and step 6, and hands
-over their output; in step 4, a first publish only, the owner reads `<B>` in full and says "read in full <B>". The owner opens the
-two links of step 5 in a browser, reads what `RANGE OWNER` names and, when step 2 printed a `NOTE third-party entries in range`
+over their output; in step 4, a first publish only or a repair after `NOT A FIRST PUBLISH`, the owner reads `<B>` in full and
+says "read in full <B>". The owner opens the two links of step 5 in a browser, reads what `RANGE OWNER` names and, when step 2 printed a `NOTE third-party entries in range`
 line or the range changes `revoked.json`, those entries and the revocations in the run summary and the pull request; he approves
 only from GitHub Mobile. `<B>` is the run's single commit (`github.sha`, shown on the
 run page).
@@ -389,7 +389,8 @@ run page).
    its `VERIFIED` line, then starts again at step 1); otherwise the run is unverified or failed, and only the recovery's cases go on.
    **Recovery: `<A>` uploaded but is not the trusted worktree's commit.** The worktree moves only on a verify-run PASS, so a run that
    uploaded but never passes verify-run would block every later publish. With `--repo-dir`, `approved-base.mjs` then:
-   - refuses, always (with or without `--owner-agreed`), when `<T>` is not an ancestor of `<A>`;
+   - refuses, always (with or without `--owner-agreed`), when `<T>` is not an ancestor of `<A>` (once, at the rollout of the
+     plugins flow, `--rollout <T>` replaces the recovery: "Once: the rollout of the plugins flow", the rollout bootstrap);
    - runs verify-run's checks for `<A>` read-only (no ledger line, nothing moved) and prints its verdict as a `verify-run ` line;
      a verdict that the API or the live index cannot be read is read once more, 30 s later, and the second verdict counts;
    - refuses when verify-run would pass (run it and move the trusted worktree to `<A>` first);
@@ -470,6 +471,9 @@ run page).
    that `<A>` is a run he approved and that the range holds what the `RANGE` line says. In the recovery of step 2 (`A UNVERIFIED`
    or `A FAILED`) the two links are `<T>`'s run page and the compare view `<T>...<B>`, and every `<A>...<B>` in this step reads
    `<T>...<B>`: the tool reads the range from `<T>`.
+   In the rollout bootstrap (`ROLLOUT <A> <T>`, once, "Once: the rollout of the plugins flow") the two links are `<A>`'s run
+   page and the compare view `<T>...<B>`, with one line that `<T>` is the merge the owner read in full; every `<A>...<B>` in
+   this step reads `<T>...<B>`.
    **Third-party entries and revocations, whatever the `RANGE` line.** When step 2 printed `NOTE third-party entries in range:
    <ids>`, or the file list shows `revoked.json`, the owner reads each entry the `NOTE` names and every revocation in the range in
    the run summary (what `build` publishes from them) and in the pull request that merged each of them; anything unexpected: no
@@ -547,28 +551,29 @@ below. O1 is the owner's alone.
    ../eve-cyno-plugins-trusted <X>`). Before he reads, the owner compares the 40-hex `<X>` the coordinator printed with the head of `main` on github.com
    (`https://github.com/eve-cyno/plugins/commits/main`); for a later commit `<Y>` (read as `<B>` at an approval), with the commit its run
    page shows, not `main`'s head, which may have moved on; any difference: no "read in full". Then the owner reads `<X>` in full, in this order. The same order reads a later commit `<Y>`
-   in full ("Before every index and mirror approval", step 4), with `<Y>` in place of `<X>` and the compare view from the newest
-   `read in full` commit in place of every file:
+   in full ("Before every index and mirror approval", step 4), with `<Y>` in place of `<X>` and the compare view from `<T>`, the
+   unmoved trusted worktree's HEAD (the newest `read in full` commit, or `<A>`), in place of every file:
    1. The owner reads every file at `<X>` (`https://github.com/eve-cyno/plugins/tree/<X>`) other than the `entries/<id>.json`
       files, `revoked.json` and `vendor/`: tools, workflows, `package.json`, `package-lock.json`, any `.npmrc`, schemas, docs. For
-      `<Y>`: the compare status of the newest `read in full` commit to `<Y>` is `ahead` or `identical`, and he reads every such
-      change of `https://github.com/eve-cyno/plugins/compare/<that commit>...<Y>`.
-   2. **The vendor check.** The worktree does not move: for `<Y>` it stays at the commit whose code the owner read last (the
+      `<Y>`: the compare status of `<T>` to `<Y>` is `ahead` or `identical`, and he reads every such change of
+      `https://github.com/eve-cyno/plugins/compare/<T>...<Y>`.
+   2. **The vendor check.** The worktree does not move: for `<Y>` it stays at `<T>`, the commit whose code the owner read last (the
       newest `read in full` commit, or `<A>`), and the commit under review is only read, as a tree written into a new empty folder
-      `<T>` outside every repository. The coordinator reads the desktop commit `<D>` that `<T>/vendor/eve-cyno-host/MANIFEST.json`
-      names (`desktop.commit`, 40 hex; read as data, nothing of `<T>` runs), and runs in `<checkout>`:
+      `<tree>` outside every repository. The coordinator reads the desktop commit `<D>` that `<tree>/vendor/eve-cyno-host/MANIFEST.json`
+      names (`desktop.commit`, 40 hex; read as data, nothing of `<tree>` runs), and runs in a shell in `<checkout>`. npm never
+      runs in `<checkout>`: the first line is a subshell that enters the trusted worktree, and `npm ci` runs there:
 
       ```
       (cd ../eve-cyno-plugins-trusted && npm ci --ignore-scripts)    # for <X> only, once
-      node ../eve-cyno-plugins-trusted/tools/base-tree.mjs --rev <X or Y> --out <T> --repo <checkout>
+      node ../eve-cyno-plugins-trusted/tools/base-tree.mjs --rev <X or Y> --out <tree> --repo <checkout>
       git -C <desktop checkout> fetch origin main
-      node ../eve-cyno-plugins-trusted/tools/vendor-host.mjs --check --from <desktop checkout> --rev <D> --root <T>
+      node ../eve-cyno-plugins-trusted/tools/vendor-host.mjs --check --from <desktop checkout> --rev <D> --root <tree>
       ```
 
       and hands over the output of the last command. It first confirms that `<D>` is on desktop `main` (an ancestor of
       `refs/remotes/origin/main` of the desktop checkout, or that commit), and otherwise stops with `FAIL desktop <D> is not on
       desktop main` before it exports or builds anything: the make runs the desktop's own `npm ci` and build scripts at `<D>`,
-      which only desktop `main` vouches for. Then it compares `<T>`'s `vendor/eve-cyno-host` with a fresh make, file by file.
+      which only desktop `main` vouches for. Then it compares `<tree>`'s `vendor/eve-cyno-host` with a fresh make, file by file.
       `base-tree.mjs` and this check load no vendored module; no other tool runs from the worktree until the owner has read
       `vendor/`. For `<Y>`, a change to `tools/vendor-host.mjs`, `tools/base-tree.mjs`, `tools/lib/basetree.mjs` or `tools/lib/gitsafe.mjs`
       lands in a commit range with no `vendor/` change: the owner reads it in full and the worktree moves to it; only then does a
@@ -1013,8 +1018,8 @@ Everything else is the coordinator's, run with the trusted worktree's tools.
    step 4a): the owner reads every change at the compare link and says "merge" with the 40 hex digits of its head, or not. The
    coordinator then merges, checks and pushes it ("Publishing", steps 1.5, 1.5a and 1.6). `<M>` is the merge commit.
 2. **The owner reads `<M>` in full**, in the order of step 0 of "Owner steps before the first production publish" with `<M>` as
-   `<Y>` (the compare view from the newest `read in full` commit, then the vendor check from the unmoved trusted worktree), and
-   says "read in full <M>" (all 40 hex) to the coordinator, which records it.
+   `<Y>` (the compare view `<T>...<M>` from `<T>`, the unmoved trusted worktree's HEAD, then the vendor check from that
+   worktree), and says "read in full <M>" (all 40 hex) to the coordinator, which records it.
 3. **The coordinator moves the trusted worktree to `<M>`** with the commands of "Roles": `checkout -q --detach <M>`,
    `(cd ../eve-cyno-plugins-trusted && npm ci --ignore-scripts)`, `rev-parse HEAD` (must print `<M>`), `status --porcelain` (must
    print nothing), then `node ../eve-cyno-plugins-trusted/tools/check-workflows.mjs --dir ../eve-cyno-plugins-trusted`, which must
@@ -1032,7 +1037,33 @@ Everything else is the coordinator's, run with the trusted worktree's tools.
    from the trusted worktree's copy in a shell in `<checkout>`, must print `C-ENV1 PASS`; the coordinator records the dispatch
    probe's answer in "Measurements" and the probe table of "The agents' token".
 6. **The `target: test` proof run** of "First test publish": the coordinator dispatches it and announces it; the owner approves
-   `mirror` after the steps of "Before every index and mirror approval".
+   `mirror` after the steps of "Before every index and mirror approval", step 2 with the rollout bootstrap below.
+
+**The rollout bootstrap.** After step 3 the trusted worktree's HEAD `<T>` is `<M>`, while `<A>`, the last production run, is an
+older commit run with the old workflows. `<T>` is not an ancestor of `<A>`, so the recovery of step 2 of "Before every index and
+mirror approval" refuses every run (`... is not an ancestor of it: no recovery`). For the runs from step 6 until the first
+production run of the new workflows has been verified, step 2 runs `approved-base.mjs` once more with `--rollout <M>` (all 40 hex,
+never with `--owner-agreed`):
+
+```
+node ../eve-cyno-plugins-trusted/tools/approved-base.mjs --run <run id> --repo-dir <checkout> --rollout <M>
+```
+
+It goes on from `<T>` only if all of these hold, and otherwise prints `NO APPROVAL` or `ERROR` with the reason: no ledger file
+exists (`--ledger`, default `~/.local/state/eve-cyno/plugins-verified.tsv`); `--rollout` names `<T>` exactly; `<A>` is an
+ancestor of `<T>` and not `<T>`; `<B>` is `<T>` or descends from it; and `<A>`'s run used the old workflow shape: in
+`.github/workflows/<its workflow>` at `<A>`, read in `<checkout>` with the repository's YAML reader, job `upload` needs job
+`sign` (a file that cannot be read or told apart: `ERROR`). It then prints `ROLLOUT <A> <T>`, a line that `<T>` is the merge the
+owner read in full, still checks `compare <A>...<B>` (`<A>` is an ancestor of `<T>` and `<T>` of `<B>`, so the two do not
+conflict) and reads the range from `<T>`: `<T>...<B>`. The approval message holds `<A>`'s run page, the compare view
+`<T>...<B>` and one line that `<T>` is `<M>`, the merge the owner read in full (step 2 of this list). A flag that does not apply
+(`<A>` is `<T>`, or no `<A>`) is refused too.
+
+The bootstrap ends for good with the first production run of the new workflows: after it, verify-run with `--first` ("Publishing"
+step 4) checks it (`<T>` = `<M>` is an ancestor of its commit), writes the ledger's first line and the worktree moves to its
+commit. From then on that run is `<A>` and
+the trusted HEAD, a ledger exists and `<A>` has the new shape, so `--rollout` is refused even if the ledger is lost. The
+`target: test` run of step 6 skips `sign`, so it is never `<A>` and needs no verify-run.
 
 ## Change notes
 
@@ -1046,6 +1077,9 @@ Everything else is the coordinator's, run with the trusted worktree's tools.
   `~/.local/state/eve-cyno/plugins-verified.tsv` replace the Discord posts as the gate, and the coordinator moves the trusted
   worktree on `VERIFIED`; the Discord posts stay a notice, read only before a repair run (R3); first-party WebAssembly is checked
   by `tools/wasm-check.mjs` (R6); the workflow rules gain C-WF13 (the upload job pinned).
+- 2026-12-07, rollout bootstrap: `approved-base.mjs --rollout <T>` goes on once from the merge of the plugins flow while no ledger
+  exists and `<A>`'s run has the old workflow shape ("Once: the rollout of the plugins flow"); without it the recovery refuses
+  every run after the trusted worktree moves to that merge.
 
 ## Known residuals
 

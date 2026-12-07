@@ -10,7 +10,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { after, describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { approvedBase, reviewRun } from '../approved-base.mjs';
+import { approvedBase, reviewRun, uploadShape } from '../approved-base.mjs';
 import { REVIEWER as WHO, envDoc, makeGhStub, stubEnv, userReviewer } from './ghstub.mjs';
 
 const temps = [];
@@ -730,5 +730,206 @@ describe('approved-base: <A> against the trusted worktree HEAD', () => {
     const i = r.lines.indexOf(`TRUSTED HEAD ${t.head}`);
     const f = r.lines.findIndex((l) => l.startsWith('FIRST PUBLISH: '));
     assert.ok(i >= 0 && f > i, r.text);
+  });
+});
+
+// AB-rollout-*: the one-time rollout bootstrap (docs/RUNBOOK.md, "Once: the rollout of the plugins flow"). After rollout step 3 the
+// trusted worktree's HEAD <T> is the merge <M> the owner read in full, while <A>, the last production run, is an older commit run
+// with the old workflows (job upload needs job sign). <T> is no ancestor of <A>, so the recovery refuses every run; --rollout <T>
+// goes on from <T> only while no ledger exists, <A> is a strict ancestor of <T>, the flag names <T> exactly, <B> descends from <T>
+// and <A>'s own workflow at <A> has the old shape. The range is read from <T>: <T>...<B>.
+describe('approved-base: the rollout bootstrap (--rollout <T>)', () => {
+  const NEW_PUBLISH = fs.readFileSync(path.join(ROOT, '.github', 'workflows', 'publish.yml'), 'utf8');
+  const NEW_RESIGN = fs.readFileSync(path.join(ROOT, '.github', 'workflows', 'resign.yml'), 'utf8');
+  /** The workflow as it was before the plugins flow: job upload needs job sign (773d0d3). */
+  const oldShape = (text, from, to) => {
+    const out = text.replace(`\n  upload:\n    needs: ${from}\n`, `\n  upload:\n    needs: ${to}\n`);
+    assert.notEqual(out, text, 'the upload job\'s needs line was found');
+    return out;
+  };
+  const OLD_PUBLISH = oldShape(NEW_PUBLISH, 'build', '[build, sign, sign-test]');
+  const OLD_RESIGN = oldShape(NEW_RESIGN, 'head', '[head, sign]');
+  const OLD = { '.github/workflows/publish.yml': OLD_PUBLISH, '.github/workflows/resign.yml': OLD_RESIGN };
+  const NEW = { '.github/workflows/publish.yml': NEW_PUBLISH, '.github/workflows/resign.yml': NEW_RESIGN };
+
+  /**
+   * A repository with <R> (the root), <A> (old workflows, or `atA`), <T> (the merge of the plugins flow: the new workflows, a merge of
+   * a side branch) and <B> (one change after <T>), plus the trusted worktree, a clone detached at <T>: { dir, trusted, a, t, b, r }.
+   * `aSide`: <A> on a branch from <R> that <T> does not hold. `bSide`: <B> on a branch from <A> that does not hold <T>.
+   */
+  function rolloutRepo({ atA = OLD, aSide = false, bSide = false } = {}) {
+    const dir = tempDir('ab-rollout-');
+    git(dir, 'init', '-q', '-b', 'main');
+    write(dir, { ...OLD, 'README.md': 'root\n' });
+    const r = commit(dir, 'R');
+    if (aSide) git(dir, 'checkout', '-q', '-b', 'aside');
+    write(dir, { ...atA, 'README.md': 'a\n' });
+    const a = commit(dir, 'A');
+    if (aSide) git(dir, 'checkout', '-q', 'main');
+    git(dir, 'checkout', '-q', '-b', 'flow');
+    write(dir, { ...NEW, 'tools/x.mjs': 'flow\n' });
+    commit(dir, 'flow');
+    git(dir, 'checkout', '-q', 'main');
+    git(dir, 'merge', '-q', '--no-ff', '-m', 'M', 'flow');
+    const t = git(dir, 'rev-parse', 'HEAD');
+    if (bSide) git(dir, 'checkout', '-q', '-b', 'bside', a);
+    write(dir, { 'README.md': 'b\n' });
+    const b = commit(dir, 'B');
+    git(dir, 'checkout', '-q', 'main');
+    const trusted = path.join(tempDir('ab-rollout-trusted-'), 'trusted');
+    git(dir, 'clone', '-q', dir, trusted);
+    git(trusted, 'checkout', '-q', '--detach', t);
+    return { dir, trusted, a, t, b, r };
+  }
+  const noLedger = () => path.join(tempDir('ab-rollout-ledger-'), 'plugins-verified.tsv');
+  /** approved-base for the run under review at <B> whose <A> run (`wf`) is at <A>, from the trusted worktree at <T>. */
+  async function rcall(x, { rollout = x.t, ledger = noLedger(), ownerAgreed = null, wf = 'publish.yml', trustedDir = x.trusted, repoDir = x.dir } = {}) {
+    const under = { run: run(300, 'publish.yml', x.b, '2026-12-10T10:00:00Z'), ...PUBLISHED(300) };
+    const good = { run: run(200, wf, x.a, '2026-12-01T10:00:00Z'), ...PUBLISHED(200) };
+    const extra = { [`GET ${R}/compare/${x.a}...${x.b}`]: { stdout: { status: x.a === x.b ? 'identical' : 'ahead' } } };
+    const { env, log } = stubEnv(BIN, routes({ under, others: [good], extra }), temps);
+    const snap = () => (ledger === null || !fs.existsSync(ledger) ? null : fs.statSync(ledger).isDirectory() ? fs.readdirSync(ledger) : fs.readFileSync(ledger, 'utf8'));
+    const before = snap();
+    const r = await approvedBase({ runId: 300, env, repoDir, trustedDir, ledger, ownerAgreed, rollout });
+    const text = r.lines.join('\n');
+    assert.doesNotMatch(text, NAMES_REVIEWER, 'the reviewer\'s login and id are never printed');
+    noDiscord(text);
+    assert.deepEqual(snap(), before, 'the bootstrap never writes the ledger');
+    assert.doesNotMatch(text, /^verify-run /m, 'the bootstrap runs no verify-run');
+    return { ...r, text, calls: log() };
+  }
+  const refused = (r, re) => {
+    assert.equal(r.code, 1, r.text);
+    assert.match(r.lines.at(-1), /^(NO APPROVAL|ERROR): /, r.text);
+    assert.match(r.lines.at(-1), re, r.text);
+    assert.doesNotMatch(r.text, /^ROLLOUT |^RANGE /m, r.text);
+  };
+  const passes = (r, x, wf = 'publish.yml') => {
+    assert.equal(r.code, 0, r.text);
+    const i = r.lines.findIndex((l) => l.startsWith(`A ${x.a} from run 200 (${wf}, `));
+    assert.ok(i >= 0, r.text);
+    assert.match(r.lines[i], /: https:\/\/github\.com\/eve-cyno\/plugins\/actions\/runs\/200$/, '<A>\'s run page');
+    assert.equal(r.lines[i + 1], `ROLLOUT ${x.a} ${x.t}`, r.text);
+    assert.ok(r.lines.includes(`T ${x.t} is the merge the owner read in full ("read in full ${x.t}"); no run and no ledger line name it yet`), r.text);
+    assert.ok(r.lines.includes(`compare ${x.a}...${x.b}: ahead`), 'compare <A>...<B> still applies');
+    assert.ok(r.lines.includes(`Read every change other than the entries/<id>.json files and revoked.json (anything else in entries/ too): https://${'github.com'}/eve-cyno/plugins/compare/${x.t}...${x.b}`), r.text);
+    assert.equal(r.lines.at(-1), 'RANGE OWNER README.md', 'the range <T>...<B> is read in the checkout');
+    assert.doesNotMatch(r.text, /A MATCHES TRUSTED HEAD|A UNVERIFIED|A FAILED|LIVE FLOOR/);
+  };
+
+  test('AB-rollout-pass: no ledger, old-shape <A> strictly before <T>, --rollout <T>, <B> after <T>: goes on with <T>...<B>', async () => {
+    const x = rolloutRepo();
+    passes(await rcall(x), x);
+  });
+  test('AB-rollout-pass-identical: <B> == <T> counts as descending from <T>', async () => {
+    const x = rolloutRepo();
+    const r = await rcall({ ...x, b: x.t });
+    assert.equal(r.code, 0, r.text);
+    assert.ok(r.lines.includes(`ROLLOUT ${x.a} ${x.t}`), r.text);
+    assert.equal(r.lines.at(-1), 'RANGE ENTRIES-ONLY', r.text);
+  });
+  test('AB-rollout-pass-resign: an <A> of resign.yml is read in resign.yml at <A>, the same test', async () => {
+    const x = rolloutRepo();
+    passes(await rcall(x, { wf: 'resign.yml' }), x, 'resign.yml');
+    const y = rolloutRepo({ atA: { ...OLD, '.github/workflows/resign.yml': NEW_RESIGN } });
+    refused(await rcall(y, { wf: 'resign.yml' }), /job upload of resign\.yml at .* \(the new workflow shape\).*gone for good/);
+    passes(await rcall(y), y, 'publish.yml');
+  });
+  test('AB-rollout-ledger: refused once a ledger exists, whatever it holds', async () => {
+    const x = rolloutRepo();
+    for (const text of ['', 'garbage\n', `VERIFIED\trun\t1\tcommit\t${x.t}\tgenerated\t2026-12-01T00:00:00Z\thead-sha256\t${'e'.repeat(64)}\n`]) {
+      const ledger = noLedger();
+      fs.mkdirSync(path.dirname(ledger), { recursive: true });
+      fs.writeFileSync(ledger, text);
+      refused(await rcall(x, { ledger }), /^NO APPROVAL: --rollout: the ledger .* exists: the rollout bootstrap is gone for good/);
+    }
+    const asDir = noLedger();
+    fs.mkdirSync(asDir, { recursive: true });
+    refused(await rcall(x, { ledger: asDir }), /exists: the rollout bootstrap is gone for good/);
+    refused(await rcall(x, { ledger: null }), /^ERROR: --rollout: no ledger is named/);
+  });
+  test('AB-rollout-new-shape: refused when <A>\'s workflow at <A> has the new shape, the ledger absent', async () => {
+    const x = rolloutRepo({ atA: NEW });
+    refused(await rcall(x), new RegExp(`^NO APPROVAL: --rollout: job upload of publish\\.yml at ${x.a} does not need job sign \\(the new workflow shape\\): .*gone for good`));
+  });
+  test('AB-rollout-unreadable-shape: a workflow at <A> that is missing, outside the YAML subset or without the jobs is refused', async () => {
+    const pub = '.github/workflows/publish.yml';
+    for (const [why, atA, re] of [
+      ['missing', { [pub]: null }, /^ERROR: --rollout: .*publish\.yml.*not in the tree/],
+      ['not yaml', { [pub]: 'jobs:\n\tupload: x\n' }, /^ERROR: --rollout: .*publish\.yml.*cannot be read: line 2: a tab/],
+      ['no upload', { [pub]: 'jobs:\n  sign:\n    runs-on: x\n' }, /^ERROR: --rollout: .*no job upload/],
+      ['no sign', { [pub]: 'jobs:\n  upload:\n    needs: [build, sign]\n' }, /^ERROR: --rollout: .*no job sign/],
+      ['needs a mapping', { [pub]: 'jobs:\n  sign:\n    runs-on: x\n  upload:\n    needs:\n      a: b\n' }, /^ERROR: --rollout: .*needs that is not a job name or a list of them/],
+      ['no jobs', { [pub]: 'name: x\n' }, /^ERROR: --rollout: .*no jobs/],
+    ]) {
+      const x = rolloutRepo({ atA: { ...OLD, ...atA } });
+      refused(await rcall(x), re);
+      assert.ok(why);
+    }
+  });
+  test('AB-rollout-wrong-t: --rollout that is not the trusted HEAD <T> exactly is refused', async () => {
+    const x = rolloutRepo();
+    for (const wrong of ['f'.repeat(40), x.a, x.b, x.r]) {
+      refused(await rcall(x, { rollout: wrong }), new RegExp(`^NO APPROVAL: --rollout ${wrong} is not the trusted HEAD ${x.t}`));
+    }
+  });
+  test('AB-rollout-b-not-after-t: refused when <B> does not descend from <T>', async () => {
+    const x = rolloutRepo({ bSide: true });
+    refused(await rcall(x), new RegExp(`^NO APPROVAL: --rollout: <B> ${x.b} does not descend from the trusted HEAD ${x.t}`));
+  });
+  test('AB-rollout-a-not-before-t: refused when <T> is not a descendant of <A>', async () => {
+    const x = rolloutRepo({ aSide: true });
+    refused(await rcall(x), new RegExp(`^NO APPROVAL: --rollout: <A> ${x.a} is not an ancestor of the trusted HEAD ${x.t}`));
+  });
+  test('AB-rollout-a-is-t: a flag given when <A> is the trusted HEAD is refused (the bootstrap does not apply)', async () => {
+    const x = rolloutRepo();
+    const r = await rcall({ ...x, a: x.t });
+    refused(r, /^NO APPROVAL: --rollout: <A> .* is the trusted worktree's commit, so the rollout bootstrap does not apply/);
+    assert.doesNotMatch(r.text, /A MATCHES TRUSTED HEAD/);
+  });
+  test('AB-rollout-no-flag: without the flag, today\'s "no recovery" line', async () => {
+    const x = rolloutRepo();
+    const r = await rcall(x, { rollout: null });
+    assert.equal(r.code, 1, r.text);
+    assert.equal(r.lines.at(-1), `NO APPROVAL: ${x.a} is not the trusted worktree's commit ${x.t}, and ${x.t} is not an ancestor of it: no recovery`);
+  });
+  test('AB-rollout-owner-agreed: the flag does not combine with --owner-agreed, before any request', async () => {
+    const x = rolloutRepo();
+    const r = await rcall(x, { ownerAgreed: x.a });
+    refused(r, /^NO APPROVAL: --rollout does not combine with --owner-agreed/);
+    assert.deepEqual(r.calls, [], 'no request');
+  });
+  test('AB-rollout-needs-checkouts: the flag without --repo-dir or without a trusted worktree is refused', async () => {
+    const x = rolloutRepo();
+    refused(await rcall(x, { repoDir: null }), /^NO APPROVAL: --rollout needs --repo-dir and the trusted worktree/);
+    refused(await rcall(x, { trustedDir: null }), /^NO APPROVAL: --rollout needs --repo-dir and the trusted worktree/);
+  });
+  test('AB-rollout-no-a: the flag on a first publish is refused (no <A>, the bootstrap does not apply)', async () => {
+    const x = rolloutRepo();
+    const under = { run: run(300, 'publish.yml', x.b, '2026-12-10T10:00:00Z'), ...PUBLISHED(300) };
+    const { env } = stubEnv(BIN, routes({ under, others: [] }), temps);
+    const r = await approvedBase({ runId: 300, env, repoDir: x.dir, trustedDir: x.trusted, ledger: noLedger(), rollout: x.t });
+    assert.equal(r.code, 1, r.lines.join('\n'));
+    assert.match(r.lines.at(-1), /^NO APPROVAL: --rollout: no <A> was found, so the rollout bootstrap does not apply/);
+  });
+  test('AB-rollout-shape-real: the real workflows read as old at 773d0d3 and new in this checkout', (t) => {
+    const shown = (wf) => spawnSync('git', ['-C', ROOT, 'show', `773d0d3:.github/workflows/${wf}`], { encoding: 'utf8' });
+    for (const wf of ['publish.yml', 'resign.yml']) {
+      assert.equal(uploadShape(fs.readFileSync(path.join(ROOT, '.github', 'workflows', wf), 'utf8')).shape, 'new', wf);
+      const old = shown(wf);
+      if (old.status !== 0) { t.skip('773d0d3 is not in this clone'); return; }
+      assert.equal(uploadShape(old.stdout).shape, 'old', wf);
+    }
+  });
+  test('AB-rollout-cli: --rollout takes 40 lower-case hex and does not combine with --owner-agreed (usage, exit 2)', () => {
+    const t = toolRepo();
+    const cli = (args) => spawnSync(process.execPath, [t.tool, '--run', '300', ...args], { encoding: 'utf8', env: { PATH: '/nonexistent' } });
+    for (const bad of [[], [''], ['abc'], ['A'.repeat(40)], ['a'.repeat(41)]]) assert.equal(cli(['--rollout', ...bad]).status, 2, `--rollout ${bad.join(' ')}`);
+    const both = cli(['--rollout', 'a'.repeat(40), '--owner-agreed', 'a'.repeat(40)]);
+    assert.equal(both.status, 2, both.stdout + both.stderr);
+    assert.match(both.stderr, /--rollout does not combine with --owner-agreed/);
+    const noRepo = cli(['--rollout', 'a'.repeat(40)]);
+    assert.equal(noRepo.status, 1, noRepo.stdout + noRepo.stderr);
+    assert.equal(noRepo.stdout.trim(), 'NO APPROVAL: --rollout needs --repo-dir and the trusted worktree', 'the flag reaches the tool');
   });
 });

@@ -38,12 +38,21 @@
 //   "agree failed <A>": A FAILED <A> and the verdict line. Going on prints T <T> with <T>'s run page (the ledger's newest line, read
 //   only from --ledger, default ~/.local/state/eve-cyno/plugins-verified.tsv), still checks compare <A>...<B>, and reads the range
 //   and the compare view from <T>: <T>...<B>. --owner-agreed that is not the current <A> is NO APPROVAL; it is never stored.
+// - the rollout bootstrap, once (docs/RUNBOOK.md, "Once: the rollout of the plugins flow"): with --rollout <T> (40 hex; never with
+//   --owner-agreed; needs --repo-dir), when <A> is not <T> it replaces the recovery and goes on from <T> only if all hold: no file
+//   exists at --ledger; the flag names <T> exactly; <A> is an ancestor of <T> and not <T>; job upload of <A>'s workflow
+//   (.github/workflows/<wf> at <A>, read in --repo-dir with tools/lib/yamlsub.mjs) needs job sign, the shape before the plugins flow;
+//   <B> descends from <T> (or is <T>). It prints ROLLOUT <A> <T> and a line that <T> is the merge the owner read in full, still checks
+//   compare <A>...<B> (<A> is an ancestor of <T>, <T> of <B>: no conflict) and reads the range and the compare view from <T>:
+//   <T>...<B>. A failed condition is NO APPROVAL (a workflow at <A> that cannot be read or told apart: ERROR); so is the flag when it
+//   does not apply (<A> is <T>, or no <A>). Once a ledger exists or a run of the new shape is <A>, it never applies again.
 //
-// Usage: node tools/approved-base.mjs --run <run id> [--repo-dir <checkout>] [--ledger <file>] [--owner-agreed <A 40 hex>]
+// Usage: node tools/approved-base.mjs --run <run id> [--repo-dir <checkout>] [--ledger <file>] [--owner-agreed <A 40 hex> | --rollout <T 40 hex>]
 //   (run from the trusted worktree)
-// Exit 0: <A> found, and either it is the trusted worktree's HEAD or the recovery goes on from <T> (A UNVERIFIED or A FAILED), <B>
-// is ahead of <A> or identical, and the range (from <A>, or from <T> in the recovery) is not REFUSED; 1: NO APPROVAL (RANGE REFUSED
-// and a stop of the recovery included), NOT A
+// Exit 0: <A> found, and either it is the trusted worktree's HEAD, the recovery goes on from <T> (A UNVERIFIED or A FAILED) or the
+// rollout bootstrap does (ROLLOUT), <B>
+// is ahead of <A> or identical, and the range (from <A>, or from <T> in the recovery and the bootstrap) is not REFUSED; 1: NO APPROVAL
+// (RANGE REFUSED and a stop of the recovery or the bootstrap included), NOT A
 // FIRST PUBLISH (no <A>, but a run has an approved index and a successful sign: its signed head may have gone live, as recovery R2
 // counts it) or ERROR (the range unreadable in the checkout included); 2: usage; 3: FIRST PUBLISH (no run has an approved index and a
 // successful sign; allowed only under the runbook's first-publish rule).
@@ -56,6 +65,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { HOST, REPO, getAll, getJson, oneLine } from './lib/github.mjs';
 import { gitArgs, gitEnv } from './lib/gitsafe.mjs';
 import { readReviewer } from './lib/reviewer.mjs';
+import { parseYaml } from './lib/yamlsub.mjs';
 import { ownerReason, shown, vendorOnly } from './merge-scope.mjs';
 
 const R = `repos/${REPO}`;
@@ -325,11 +335,16 @@ const RETRY_MS = 30_000;
  * When <A> is not <T> and `repoDir` is given, the recovery (docs/RUNBOOK.md): `ledger` (the verified-run ledger, read only) names
  * <T>'s run; `ownerAgreed` (40 hex, or null) is the <A> the owner agreed to go on from after a stop, for this call only; `verify`:
  * test options passed to verifyRun (prefix, keyFiles, pace), and `retryMs`, the wait before an unreadable verdict is read again.
+ * `rollout` (40 hex, or null): the trusted HEAD <T> named for the one-time rollout bootstrap (rolloutBootstrap), which then replaces
+ * the recovery; `ledger` must name no existing file; never with `ownerAgreed`.
  */
-export async function approvedBase({ runId, env, repoDir = null, trustedDir = null, ledger = null, ownerAgreed = null, verify = {} }) {
+export async function approvedBase({ runId, env, repoDir = null, trustedDir = null, ledger = null, ownerAgreed = null, rollout = null, verify = {} }) {
   const lines = [];
   const done = (code, line) => { if (line) lines.push(line); return { code, lines }; };
   const opts = { env };
+  if (rollout !== null && ownerAgreed !== null) return done(1, 'NO APPROVAL: --rollout does not combine with --owner-agreed');
+  if (rollout !== null && (repoDir === null || trustedDir === null)) return done(1, 'NO APPROVAL: --rollout needs --repo-dir and the trusted worktree');
+  if (rollout !== null && (typeof rollout !== 'string' || !SHA_RE.test(rollout))) return done(1, 'NO APPROVAL: --rollout must name <T> as 40 lower-case hex');
   let T = null;
   if (trustedDir !== null) {
     const t = trustedHead(trustedDir, env);
@@ -377,7 +392,15 @@ export async function approvedBase({ runId, env, repoDir = null, trustedDir = nu
         return done(1, `NO APPROVAL: --owner-agreed ${oneLine(ownerAgreed)} is not <A> ${A}: it names the current <A> exactly, for that run's approval only`);
       }
       let base = A; // the start of the range to read: <A>, or <T> when <A> is unverified (the recovery)
-      if (T !== null && A === T) {
+      if (rollout !== null && A === T) {
+        return done(1, `NO APPROVAL: --rollout: <A> ${A} is the trusted worktree's commit, so the rollout bootstrap does not apply: run without --rollout`);
+      } else if (rollout !== null) {
+        const r = rolloutBootstrap({ run, A, T, B, rollout, env, repoDir, ledger });
+        if (r.stop) return done(1, r.stop);
+        lines.push(`ROLLOUT ${A} ${T}`,
+          `T ${T} is the merge the owner read in full ("read in full ${T}"); no run and no ledger line name it yet`);
+        base = T;
+      } else if (T !== null && A === T) {
         lines.push('A MATCHES TRUSTED HEAD');
       } else if (T !== null && repoDir === null) {
         return done(1, `NO APPROVAL: ${A} is not the trusted worktree's commit ${T}`);
@@ -405,6 +428,7 @@ export async function approvedBase({ runId, env, repoDir = null, trustedDir = nu
       }
       return done(0);
     }
+    if (rollout !== null) return done(1, 'NO APPROVAL: --rollout: no <A> was found, so the rollout bootstrap does not apply');
     if (signed) {
       return done(1, `NOT A FIRST PUBLISH: ${label(signed)} has an approval of index by the environment's reviewer and a successful sign `
         + "job, so its signed head may have gone live (recovery R2 counts it as a candidate) and a missing live head is a deleted one. No run "
@@ -485,13 +509,72 @@ async function recover({ run, A, T, runId, env, repoDir, trustedDir, ledger, own
   return {};
 }
 
-const USAGE = 'usage: node tools/approved-base.mjs --run <run id> [--repo-dir <checkout>] [--ledger <file>] [--owner-agreed <A 40 hex>]';
+/**
+ * The shape of a workflow's job upload, from the workflow's text read with the repository's YAML reader: { shape: 'old' } when job
+ * upload needs job sign (the workflows before the plugins flow), { shape: 'new' } when it does not (sign moved to the owner's
+ * workstation), else { why } (not in the YAML subset, no jobs, no job upload or sign, a needs this tool does not read).
+ */
+export function uploadShape(text) {
+  let v;
+  try { v = parseYaml(text).value; } catch (e) { return { why: `cannot be read: ${oneLine(e && e.message ? e.message : e)}` }; }
+  const jobs = isObj(v) ? v.jobs : undefined;
+  if (!isObj(jobs)) return { why: 'has no jobs' };
+  if (!isObj(jobs.upload)) return { why: 'has no job upload' };
+  if (!isObj(jobs.sign)) return { why: 'has no job sign' };
+  const needs = jobs.upload.needs;
+  const list = typeof needs === 'string' ? [needs] : needs;
+  if (!Array.isArray(list) || list.length === 0 || !list.every((n) => typeof n === 'string' && n !== '')) {
+    return { why: 'gives job upload a needs that is not a job name or a list of them' };
+  }
+  return { shape: list.includes('sign') ? 'old' : 'new' };
+}
+
+/**
+ * The one-time rollout bootstrap (docs/RUNBOOK.md, "Once: the rollout of the plugins flow"): with --rollout <T>, when <A> is not the
+ * trusted HEAD <T>, go on from <T> only if no ledger exists, the flag names <T> exactly, <A> is a strict ancestor of <T>, <A>'s own
+ * workflow at <A> has the old shape (job upload needs job sign) and <B> descends from <T>: { stop } (the last line) or {}. Once a
+ * run of the new shape is <A>, or a ledger exists, it never applies again.
+ */
+function rolloutBootstrap({ run, A, T, B, rollout, env, repoDir, ledger }) {
+  const gone = 'the rollout bootstrap is gone for good';
+  if (rollout !== T) return { stop: `NO APPROVAL: --rollout ${rollout} is not the trusted HEAD ${T}: it names <T> exactly` };
+  if (ledger === null) return { stop: 'ERROR: --rollout: no ledger is named, so this tool cannot tell that none exists' };
+  try {
+    fs.lstatSync(ledger);
+    return { stop: `NO APPROVAL: --rollout: the ledger ${shown(ledger)} exists: ${gone}` };
+  } catch (e) {
+    if (!e || e.code !== 'ENOENT') return { stop: `ERROR: --rollout: the ledger ${shown(ledger)} cannot be read (${oneLine(e && e.code ? e.code : e)})` };
+  }
+  if (!isCommit(repoDir, A, env)) return { stop: `ERROR: --rollout: <A> ${A} is not a commit in ${shown(repoDir)}` };
+  if (!isCommit(repoDir, T, env)) return { stop: `ERROR: --rollout: the trusted HEAD ${T} is not a commit in ${shown(repoDir)}` };
+  const before = git(repoDir, ['merge-base', '--is-ancestor', A, T], env);
+  if (before.why && before.status === 1) return { stop: `NO APPROVAL: --rollout: <A> ${A} is not an ancestor of the trusted HEAD ${T}` };
+  if (before.why) return { stop: `ERROR: --rollout: git merge-base in ${shown(repoDir)}: ${oneLine(before.why)}` };
+  const wf = wfOf(run);
+  const file = `.github/workflows/${wf}`;
+  const b = blobAt(repoDir, A, file, env);
+  if (b.why) return { stop: `ERROR: --rollout: ${oneLine(b.why)}` };
+  if (b.text === null) return { stop: `ERROR: --rollout: ${file} is not in the tree of <A> ${A}, so its shape cannot be told` };
+  const s = uploadShape(b.text);
+  if (s.why) return { stop: `ERROR: --rollout: ${file} at ${A} ${oneLine(s.why)}, so its shape cannot be told` };
+  if (s.shape !== 'old') {
+    return { stop: `NO APPROVAL: --rollout: job upload of ${wf} at ${A} does not need job sign (the new workflow shape): <A> ran the plugins flow, so ${gone}` };
+  }
+  if (!isCommit(repoDir, B, env)) return { stop: `ERROR: --rollout: <B> ${B} is not a commit in ${shown(repoDir)}` };
+  const after = git(repoDir, ['merge-base', '--is-ancestor', T, B], env);
+  if (after.why && after.status === 1) return { stop: `NO APPROVAL: --rollout: <B> ${B} does not descend from the trusted HEAD ${T}` };
+  if (after.why) return { stop: `ERROR: --rollout: git merge-base in ${shown(repoDir)}: ${oneLine(after.why)}` };
+  return {};
+}
+
+const USAGE = 'usage: node tools/approved-base.mjs --run <run id> [--repo-dir <checkout>] [--ledger <file>] [--owner-agreed <A 40 hex> | --rollout <T 40 hex>]';
 
 async function main(argv) {
   let a;
   try {
     a = parseArgs({ args: argv, strict: true, allowPositionals: false,
-      options: { run: { type: 'string' }, 'repo-dir': { type: 'string' }, ledger: { type: 'string' }, 'owner-agreed': { type: 'string' } } }).values;
+      options: { run: { type: 'string' }, 'repo-dir': { type: 'string' }, ledger: { type: 'string' }, 'owner-agreed': { type: 'string' },
+        rollout: { type: 'string' } } }).values;
   } catch (e) {
     process.stderr.write(`${oneLine(e.message)}\n${USAGE}\n`);
     return 2;
@@ -514,6 +597,15 @@ async function main(argv) {
     process.stderr.write(`--owner-agreed must name <A> as 40 lower-case hex\n${USAGE}\n`);
     return 2;
   }
+  const rollout = a.rollout;
+  if (rollout !== undefined && !SHA_RE.test(rollout)) {
+    process.stderr.write(`--rollout must name <T> as 40 lower-case hex\n${USAGE}\n`);
+    return 2;
+  }
+  if (rollout !== undefined && agreed !== undefined) {
+    process.stderr.write(`--rollout does not combine with --owner-agreed\n${USAGE}\n`);
+    return 2;
+  }
   if (a.ledger !== undefined && (a.ledger === '' || a.ledger.startsWith('-'))) {
     process.stderr.write(`--ledger must name a file\n${USAGE}\n`);
     return 2;
@@ -521,7 +613,8 @@ async function main(argv) {
   const ledger = path.resolve(a.ledger ?? path.join(os.homedir(), '.local/state/eve-cyno/plugins-verified.tsv'));
   // The trusted worktree is the checkout this file belongs to (trustedHead refuses a folder that is not its top level).
   const trustedDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-  const r = await approvedBase({ runId: Number(a.run), env: process.env, repoDir: dir ?? null, trustedDir, ledger, ownerAgreed: agreed ?? null });
+  const r = await approvedBase({ runId: Number(a.run), env: process.env, repoDir: dir ?? null, trustedDir, ledger, ownerAgreed: agreed ?? null,
+    rollout: rollout ?? null });
   process.stdout.write(`${r.lines.join('\n')}\n`);
   return r.code;
 }
