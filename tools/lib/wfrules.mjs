@@ -118,11 +118,21 @@ const SIGNING_TOP_KEYS = Object.freeze(['concurrency', 'jobs', 'name', 'on', 'pe
 const UPLOAD_JOB_KEYS = Object.freeze(['env', 'environment', 'if', 'needs', 'permissions', 'runs-on', 'steps', 'timeout-minutes']);
 /** C-WF13: the step keys GitHub knows, written as GitHub reads them; any other key in an upload step is refused (`If:`, ...). */
 const STEP_KEYS = Object.freeze(['continue-on-error', 'env', 'id', 'if', 'name', 'run', 'shell', 'timeout-minutes', 'uses', 'with', 'working-directory']);
-/** C-WF13: upload's checkout and Set up Node, exactly; C-WF2 pins the sha of each action. */
-const UPLOAD_CHECKOUT = Object.freeze({ name: "Check out the run's commit", action: 'actions/checkout@', with: Object.freeze({ ref: SHA_EXPR, 'persist-credentials': 'false' }) });
-const UPLOAD_NODE = Object.freeze({ name: 'Set up Node', action: 'actions/setup-node@', with: Object.freeze({ 'node-version': '24.15.0' }) });
+/**
+ * C-WF13: every action upload may use, as its whole `uses` string (owner/repo exactly as written, `@`, the full commit sha).
+ * C-WF2 checks only that a pin has the form sha plus `# vX.Y.Z` and that one action has one pin across the files; it holds no
+ * sha. These strings are the only place a sha of upload's actions is held, so a changed pin is read here with the change.
+ * Every action of a job runs before the job's first step (a JS action's pre: hook, a Dockerfile action's image build, a docker
+ * action's pre-entrypoint), so an action anywhere in upload, after the wait too, runs before the wait has read sign.
+ */
+const UPLOAD_CHECKOUT_USES = 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1';
+const UPLOAD_NODE_USES = 'actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1';
+const UPLOAD_ACTIONS = Object.freeze([UPLOAD_CHECKOUT_USES, UPLOAD_NODE_USES, 'actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333']);
+/** C-WF13: upload's checkout and Set up Node, exactly, each with its whole pinned `uses` string. */
+const UPLOAD_CHECKOUT = Object.freeze({ name: "Check out the run's commit", uses: UPLOAD_CHECKOUT_USES, with: Object.freeze({ ref: SHA_EXPR, 'persist-credentials': 'false' }) });
+const UPLOAD_NODE = Object.freeze({ name: 'Set up Node', uses: UPLOAD_NODE_USES, with: Object.freeze({ 'node-version': '24.15.0' }) });
 const isExactUses = (s, want) => isMap(s) && same(sorted(keys(s)), ['name', 'uses', 'with']) && s.name === want.name
-  && typeof s.uses === 'string' && s.uses.startsWith(want.action) && isMap(s.with) && same(canon(s.with), canon(want.with));
+  && s.uses === want.uses && isMap(s.with) && same(canon(s.with), canon(want.with));
 /**
  * C-WF13: the timeouts of sign and upload. Upload's keeps the wait inside its run time. Sign's counts only its run time, not the
  * time it waits for the index approval, so a late approval can sign a head that upload no longer waits for: that signature is never
@@ -819,6 +829,14 @@ function* envsOf(f, w) {
  *   pinned, so no repository or mirror), then the wait step,
  *   exactly { name, env: WAIT_ENV, run: WAIT_RUN }: no if, no continue-on-error, nothing else; it is there once. No later step has
  *   continue-on-error or an if that calls a status function (STATUS_FN_RE), so nothing of upload runs after a failed wait.
+ * - Every `uses` of an upload step is one of UPLOAD_ACTIONS, the whole string with its sha: no other action, no other spelling of
+ *   owner/repo (GitHub reads it case-insensitively, C-WF2 keys pins by the string), no local `./` action, no `docker://` image.
+ *   Each action's pre: hook (or image build) runs at job start and each post: of steps 1-3 runs after a failed wait, so only these
+ *   pinned actions run around the wait. Job-level uses (a reusable workflow), container, services and strategy are kept out by
+ *   UPLOAD_JOB_KEYS.
+ * Not covered: the code of tools/publish/wait-sign.mjs and of the tools/lib files it imports, and any repository file the pinned
+ * actions read (package.json for setup-node, for example): they are the repository's content at github.sha, which these rules do
+ * not read. That code decides whether the wait lets upload go on; review of each change to it is what guards it.
  */
 function cwf13(ws) {
   const p = [...ws.errors];
@@ -849,11 +867,16 @@ function cwf13(ws) {
     });
     if (!same(steps[0], { ...GUARD_STEP })) p.push(`${where(f, 'upload', 1)}: must be the run-attempt guard (${GUARD_STEP.name})`);
     if (!isCheckout(steps[1]) || !isExactUses(steps[1], UPLOAD_CHECKOUT)) {
-      p.push(`${where(f, 'upload', 2)}: must be exactly the checkout (name ${JSON.stringify(UPLOAD_CHECKOUT.name)}, uses ${UPLOAD_CHECKOUT.action}<pin>, with exactly ${JSON.stringify(UPLOAD_CHECKOUT.with)}; no other key)`);
+      p.push(`${where(f, 'upload', 2)}: must be exactly the checkout (name ${JSON.stringify(UPLOAD_CHECKOUT.name)}, uses ${UPLOAD_CHECKOUT.uses}, with exactly ${JSON.stringify(UPLOAD_CHECKOUT.with)}; no other key)`);
     }
     if (!isExactUses(steps[2], UPLOAD_NODE)) {
-      p.push(`${where(f, 'upload', 3)}: must be exactly Set up Node (uses ${UPLOAD_NODE.action}<pin>, with exactly ${JSON.stringify(UPLOAD_NODE.with)}; no other key)`);
+      p.push(`${where(f, 'upload', 3)}: must be exactly Set up Node (uses ${UPLOAD_NODE.uses}, with exactly ${JSON.stringify(UPLOAD_NODE.with)}; no other key)`);
     }
+    steps.forEach((s, k) => {
+      if (isMap(s) && 'uses' in s && !UPLOAD_ACTIONS.includes(s.uses)) {
+        p.push(`${where(f, 'upload', k + 1)}: uses ${JSON.stringify(s.uses)} is not one of the actions upload may use (UPLOAD_ACTIONS, tools/lib/wfrules.mjs: ${UPLOAD_ACTIONS.join(', ')}); every action of the job runs before the wait`);
+      }
+    });
     const wait = { name: WAIT_STEP_NAME, env: { ...WAIT_ENV }, run: WAIT_RUN[f] };
     // yamlsub keeps a plain scalar's text; a block run would end in a line break, so the run is compared with and without one.
     const s4 = steps[3];
