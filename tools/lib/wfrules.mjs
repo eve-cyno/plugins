@@ -139,6 +139,73 @@ const isExactUses = (s, want) => isMap(s) && same(sorted(keys(s)), ['name', 'use
  * uploaded, and a new run is dispatched.
  */
 const TIMEOUTS = Object.freeze({ 'publish.yml': { sign: '15', upload: '120' }, 'resign.yml': { sign: '15', upload: '60' } });
+/**
+ * C-WF13: the whole upload job of each file, as SIGN_STEPS pins the sign job. UPLOAD_JOB is everything but its steps, compared as
+ * canonical JSON (see canon), so a key, a permission, an environment, a needs spelling or a timeout more or less fails. UPLOAD_STEPS
+ * is each step's name and the SHA-256 of the whole step as canonical JSON, in order, so an added, removed or moved step fails, and so
+ * does a changed run, env, with, if or uses: the flags upload.mjs and wait-sign.mjs are called with, the artifacts upload downloads
+ * and where it puts them. The checks of C-WF13 that read single fields stay, for their messages.
+ */
+const UPLOAD_JOB = Object.freeze({
+  'publish.yml': Object.freeze({
+    needs: 'build', if: `\${{ ${UPLOAD_IF} }}`, 'runs-on': RUNNER, 'timeout-minutes': '120', environment: 'mirror',
+    permissions: Object.freeze({ contents: 'read', actions: 'read' }), env: UPLOAD_ENV['publish.yml'],
+  }),
+  'resign.yml': Object.freeze({
+    needs: 'head', 'runs-on': RUNNER, 'timeout-minutes': '60', environment: 'mirror',
+    permissions: Object.freeze({ contents: 'read', actions: 'read' }), env: UPLOAD_ENV['resign.yml'],
+  }),
+});
+const UPLOAD_STEPS = Object.freeze({
+  'publish.yml': Object.freeze([
+    ['Refuse a re-run', '8ea6e265a2443446ea87f4fddd360381ee7796e64f405200a9720653eea0112c'],
+    ["Check out the run's commit", '257ab61338628698279724ef0f5a25b5546914bfad0673922994a941ab36fbf8'],
+    ['Set up Node', '17028e25c7bc3a02f7277be78d376b830a1a4302353c7e35fe29c5210a28ea93'],
+    ['Wait for the signature', '612c2ded3bc61b4b791be2e87066d96a36b0a0f50d8e79b3bb6a4f1a9226ff30'],
+    ['Install the pinned dependencies', 'f804a75c2a9e0a44c9aa6ba95309aefd85afa66c5c5eea2a2798bc92b2dbb97b'],
+    ['Check the vendored host modules', '60dc36a0e7692502576a5e8145f2bb6b7a702f471b525c8e5b3820a7213b8496'],
+    ['Download the head', 'c4e5f8fea5b930452ec53db9a59b618ea15896163137a3c1fa0801eadc07c359'],
+    ['Download the signature', '55ac6c4a8bf32237f04fc48dc8bb0eb875c66395a55b614368857604bf946e24'],
+    ['Download the catalog', '84b6033e8d6c36d7c6764282375fb7dce672a70b8a2f541f75933763ea6ae3a4'],
+    ['Download the archive list', 'ab5b060a251d5958cdfbfc3ff407b3c7a292924246bcbaf66fc42ea29df9f0cf'],
+    ['Download the throwaway public key (target test)', 'c8f15b443271876981abb9bc165120a019ae72d2e65a4b92cfcd67be521b2359'],
+    ['Check the head again', '76d17c055d00362c7a1da46f12b5050fd9cbdc7b1a8577a22e77c53afdceb213'],
+    ['Upload to the mirror (create-only archives and catalog, then compare-and-swap of the signature and the head)', '8d0dbb92d975918d37fb45c5d3aac225ab3f00f0140943aa0503d770622f3aed'],
+  ].map(Object.freeze)),
+  'resign.yml': Object.freeze([
+    ['Refuse a re-run', '8ea6e265a2443446ea87f4fddd360381ee7796e64f405200a9720653eea0112c'],
+    ["Check out the run's commit", '257ab61338628698279724ef0f5a25b5546914bfad0673922994a941ab36fbf8'],
+    ['Set up Node', '17028e25c7bc3a02f7277be78d376b830a1a4302353c7e35fe29c5210a28ea93'],
+    ['Wait for the signature', 'ccf16d897e4cc905642d244ca04467f2786ae9ac609f3dc821ad01740ee73e6e'],
+    ['Install the pinned dependencies', 'f804a75c2a9e0a44c9aa6ba95309aefd85afa66c5c5eea2a2798bc92b2dbb97b'],
+    ['Check the vendored host modules', '60dc36a0e7692502576a5e8145f2bb6b7a702f471b525c8e5b3820a7213b8496'],
+    ['Download the head', 'c4e5f8fea5b930452ec53db9a59b618ea15896163137a3c1fa0801eadc07c359'],
+    ['Download the signature', '55ac6c4a8bf32237f04fc48dc8bb0eb875c66395a55b614368857604bf946e24'],
+    ['Download the catalog', '84b6033e8d6c36d7c6764282375fb7dce672a70b8a2f541f75933763ea6ae3a4'],
+    ['Download the archive list', 'ab5b060a251d5958cdfbfc3ff407b3c7a292924246bcbaf66fc42ea29df9f0cf'],
+    ['Check the head again', '76d17c055d00362c7a1da46f12b5050fd9cbdc7b1a8577a22e77c53afdceb213'],
+    ['Upload the signature and the head (compare-and-swap on the live ETags)', '5eb8f41a710faf4aaa4b4ca2c4af96cfcb3cf976d372e4bcbf797e067853a4e2'],
+  ].map(Object.freeze)),
+});
+const UPLOAD_PIN_HOW = 'a changed upload job needs its new pin in UPLOAD_JOB or UPLOAD_STEPS, tools/lib/wfrules.mjs, read with the change';
+/**
+ * C-WF13: the env of every job of publish.yml and resign.yml, exactly; a job not named here has no env. These carry the target and
+ * the head from job to job: build's TARGET decides which index build makes (production or test), sign's HEAD_* which head it signs,
+ * upload's which head and target it uploads, verify's which index it reads.
+ */
+const JOB_ENVS = Object.freeze({
+  'publish.yml': Object.freeze({
+    build: Object.freeze({ TARGET: '${{ inputs.target }}', REPAIR: '${{ inputs.repair }}' }),
+    sign: Object.freeze({ HEAD_SHA256: '${{ needs.build.outputs.head_sha256 }}', HEAD_COMMENT: '${{ needs.build.outputs.head_comment }}' }),
+    'sign-test': Object.freeze({ HEAD_SHA256: '${{ needs.build.outputs.head_sha256 }}', HEAD_COMMENT: '${{ needs.build.outputs.head_comment }}' }),
+    upload: UPLOAD_ENV['publish.yml'],
+    verify: Object.freeze({ TARGET: '${{ inputs.target }}' }),
+  }),
+  'resign.yml': Object.freeze({
+    sign: Object.freeze({ HEAD_SHA256: '${{ needs.head.outputs.head_sha256 }}', HEAD_COMMENT: '${{ needs.head.outputs.head_comment }}' }),
+    upload: UPLOAD_ENV['resign.yml'],
+  }),
+});
 /** C-WF13: a status function, in any case: in a step's if it overrides the default success(), so the step runs after a failed wait. */
 const STATUS_FN_RE = /\b(always|failure|cancelled|success)\s*\(/i;
 const isWaitStep = (s) => isMap(s) && s.name === WAIT_STEP_NAME;
@@ -834,9 +901,18 @@ function* envsOf(f, w) {
  *   Each action's pre: hook (or image build) runs at job start and each post: of steps 1-3 runs after a failed wait, so only these
  *   pinned actions run around the wait. Job-level uses (a reusable workflow), container, services and strategy are kept out by
  *   UPLOAD_JOB_KEYS.
- * Not covered: the code of tools/publish/wait-sign.mjs and of the tools/lib files it imports, and any repository file the pinned
- * actions read (package.json for setup-node, for example): they are the repository's content at github.sha, which these rules do
- * not read. That code decides whether the wait lets upload go on; review of each change to it is what guards it.
+ * - The whole upload job, as C-WF7 pins sign: everything but its steps exactly UPLOAD_JOB, and its steps exactly UPLOAD_STEPS
+ *   (each step's name and SHA-256, in order). So every run line, flag (upload.mjs's --target, --key, --prefix, ...), env, with
+ *   and if of upload is the one read here; the field checks above give the clearer message for the changes they see.
+ * - Every job's env exactly JOB_ENVS, none for a job not named there: build's TARGET and REPAIR, sign's and sign-test's HEAD_*,
+ *   upload's, verify's TARGET. A build that makes a production head on a run dispatched for test fails here.
+ * Not covered: the code the steps run and the files it reads, which are the repository's content at github.sha and not read by
+ * these rules: tools/publish/wait-sign.mjs, upload.mjs, tools/vendor-host.mjs, the tools/lib files they import, package-lock.json
+ * for npm ci, and any file the pinned actions read (package.json for setup-node, for example). Not pinned either: the steps of
+ * build (they make the head, the catalog, the archive list and build's outputs head_sha256 and head_comment, so the bytes sign is
+ * asked to approve), of sign-test (the test signature and test-key artifacts), of resign.yml's check and head, and of verify;
+ * and the job heads other than upload's beyond what C-WF5, C-WF7, C-WF8, C-WF10, C-WF12 and this rule check. That code and those
+ * steps decide what is built, signed and uploaded; review of each change to them is what guards them.
  */
 function cwf13(ws) {
   const p = [...ws.errors];
@@ -850,6 +926,13 @@ function cwf13(ws) {
       const job = jobs[id];
       if (!isMap(job) || job['timeout-minutes'] !== want) p.push(`${where(f, id)}: timeout-minutes must be ${want}, got ${JSON.stringify(isMap(job) ? job['timeout-minutes'] ?? null : null)}`);
     }
+    for (const [id, job] of Object.entries(jobs)) {
+      const want = Object.hasOwn(JOB_ENVS[f], id) ? JOB_ENVS[f][id] : undefined;
+      const got = isMap(job) ? job.env : undefined;
+      if (want === undefined ? got !== undefined : !isMap(got) || canon(got) !== canon(want)) {
+        p.push(`${where(f, id)}: env must be exactly ${want === undefined ? 'none' : JSON.stringify(want)} (JOB_ENVS: the target and the head each job builds, signs, uploads or reads)`);
+      }
+    }
     const up = jobs.upload;
     if (!isMap(up)) { p.push(`${where(f, 'upload')}: missing`); continue; }
     if (!same(listOf(up.needs), [SIGN_NEEDS[f]])) p.push(`${where(f, 'upload')}: needs must be exactly [${SIGN_NEEDS[f]}], sign's own needs (got ${JSON.stringify(up.needs ?? null)})`);
@@ -859,9 +942,21 @@ function cwf13(ws) {
     for (const k of keys(up)) if (!UPLOAD_JOB_KEYS.includes(k)) p.push(`${where(f, 'upload')}: key ${k} (only ${UPLOAD_JOB_KEYS.join(', ')})`);
     const target = isMap(up.env) ? up.env.TARGET : undefined;
     if (target !== UPLOAD_TARGET[f]) p.push(`${where(f, 'upload')}: env TARGET must be exactly ${JSON.stringify(UPLOAD_TARGET[f])}, got ${JSON.stringify(target ?? null)}`);
-    if (!isMap(up.env) || !same(canon(up.env), canon(UPLOAD_ENV[f]))) p.push(`${where(f, 'upload')}: env must be exactly ${JSON.stringify(UPLOAD_ENV[f])}`);
     if ('continue-on-error' in up) p.push(`${where(f, 'upload')}: continue-on-error`);
+    const head = Object.fromEntries(Object.entries(up).filter(([k]) => k !== 'steps'));
+    if (canon(head) !== canon(UPLOAD_JOB[f])) p.push(`${where(f, 'upload')}: must be exactly ${canon(UPLOAD_JOB[f])} apart from its steps (${UPLOAD_PIN_HOW})`);
     const steps = stepsOf(up);
+    const pins = UPLOAD_STEPS[f];
+    if (!Array.isArray(up.steps) || steps.length !== pins.length) {
+      p.push(`${where(f, 'upload')}: ${steps.length} steps, the pinned list has ${pins.length} (${UPLOAD_PIN_HOW})`);
+    } else {
+      for (const [k, [name, sum]] of pins.entries()) {
+        const got = { name: isMap(steps[k]) ? steps[k].name ?? null : null, sum: sha256(canon(steps[k])) };
+        if (got.name !== name || got.sum !== sum) {
+          p.push(`${where(f, 'upload', k + 1)}: ${JSON.stringify(got.name)} sha256 ${got.sum}, pinned ${JSON.stringify(name)} sha256 ${sum} (${UPLOAD_PIN_HOW})`);
+        }
+      }
+    }
     steps.forEach((s, k) => {
       if (isMap(s)) for (const key of keys(s)) if (!STEP_KEYS.includes(key)) p.push(`${where(f, 'upload', k + 1)}: key ${key} (not a step key GitHub reads as written)`);
     });

@@ -307,6 +307,22 @@ describe('upload: refusals before any write', () => {
     assert.deepEqual(readAwsLog(sc.awsLog), []);
   });
 
+  // Defence in depth beside C-WF13's pin of the upload step: in GitHub Actions no test flag reaches the mirror, whatever the workflow
+  // says (rr209: production with the run's throwaway key; a --prefix would also choose the object keys written).
+  test('PB-actions: in GitHub Actions every tests-only flag is refused, in every form, before any read or write', async () => {
+    const sc = scenario();
+    const env = { ...sc.env, GITHUB_ACTIONS: 'true' };
+    const prod = ['--target', 'production', '--repair', 'false', '--in', sc.inDir];
+    for (const args of [[...prod, '--key', PUB], [...prod, '--prefix', P], [...prod, '--archive-cache', CACHE], ['--target', 'production', '--repair', 'true', '--in', sc.inDir, '--key', PUB],
+      ['--target', 'test', '--repair', 'false', '--in', sc.inDir, '--prefix', P], ['--target', 'test', '--repair', 'false', '--in', sc.inDir, '--archive-cache', CACHE],
+      ['--resign', '--in', sc.inDir, '--key', PUB], ['--resign', '--in', sc.inDir, '--prefix', P], ['--resign', '--in', sc.inDir, '--tree', sc.inDir]]) {
+      const r = await run(TOOL, args, { env });
+      assert.equal(r.code, 2, `${args.join(' ')}: ${r.stdout}${r.stderr}`);
+      assert.match(r.stderr, /in GitHub Actions/, args.join(' '));
+    }
+    assert.deepEqual(readAwsLog(sc.awsLog), []);
+  });
+
   test('PB-head-7-days: a head generated more than 7 days ago, or not the one the build job showed, is never uploaded', async () => {
     const h = JSON.parse(ix.B.head);
     const g = Date.now() - 8 * DAY;

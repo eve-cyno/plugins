@@ -547,6 +547,69 @@ describe('C-WF13 upload waits for its run\'s sign job (one approval each, option
   test('C-WF13 refuses a target other than inputs.target in publish.yml upload', () => refuses('C-WF13', [up('publish.yml', '      TARGET: ${{ inputs.target }}\n', '      TARGET: production\n')], /^publish\.yml job upload: env TARGET must be exactly "\$\{\{ inputs\.target \}\}"/));
   test('C-WF13 refuses a target other than production in resign.yml upload', () => refuses('C-WF13', [up('resign.yml', '      TARGET: production\n', '      TARGET: test\n')], /^resign\.yml job upload: env TARGET must be exactly "production"/));
   test('C-WF13 refuses a run before the wait step (setup-node with a run)', () => refuses('C-WF13', [up('publish.yml', '          node-version: 24.15.0\n', '          node-version: 24.15.0\n        env:\n          R2_BUCKET: ${{ vars.R2_BUCKET }}\n')], /^publish\.yml job upload step 3: must be exactly Set up Node/));
+
+  // The whole upload job is pinned (UPLOAD_JOB, UPLOAD_STEPS), and so is every job's env (JOB_ENVS): a change anywhere in it fails,
+  // not only the fields an earlier mutant reached. rr209: build signs a production head and upload sends it with a test key, while
+  // every rule but C-WF13 passes.
+  const PIN_RE = (F, k) => new RegExp(`^${F} job upload step ${k}: (".*"|null) sha256 [0-9a-f]{64}, pinned ".*" sha256 [0-9a-f]{64} \\(a changed upload job`);
+  const BUILD_TARGET = { file: 'publish.yml', job: 'build', from: '      TARGET: ${{ inputs.target }}\n', to: '      TARGET: production\n' };
+  const UPLOAD_KEY = up('publish.yml', '--target "$TARGET" --repair', '--target production --key "$RUNNER_TEMP/in/test.pub" --repair');
+  test('C-WF13 alone refuses rr209: build targets production and upload verifies with the run\'s test key', () => onlyC13([BUILD_TARGET, UPLOAD_KEY], [/^publish\.yml job build: env must be exactly/, PIN_RE('publish\\.yml', 13)]));
+  test('C-WF13 alone refuses another TARGET in publish.yml build\'s env', () => onlyC13([BUILD_TARGET], /^publish\.yml job build: env must be exactly \{"TARGET":"\$\{\{ inputs\.target \}\}","REPAIR":"\$\{\{ inputs\.repair \}\}"\}/));
+  test('C-WF13 alone refuses --key on publish.yml\'s upload run', () => onlyC13([UPLOAD_KEY], PIN_RE('publish\\.yml', 13)));
+  test('C-WF13 alone refuses --prefix on resign.yml\'s upload run', () => onlyC13([up('resign.yml', 'upload.mjs --resign --in', 'upload.mjs --resign --prefix https://attacker.invalid/v1/ --in')], PIN_RE('resign\\.yml', 12)));
+  test('C-WF13 alone refuses another artifact name on publish.yml\'s Download the head', () => onlyC13([up('publish.yml', '          name: head\n', '          name: catalog\n')], PIN_RE('publish\\.yml', 7)));
+  for (const [f, id, from, to] of [
+    ['publish.yml', 'sign', '      HEAD_COMMENT: ${{ needs.build.outputs.head_comment }}\n', '      HEAD_COMMENT: eve-cyno-index v1\n'],
+    ['publish.yml', 'sign-test', '      HEAD_SHA256: ${{ needs.build.outputs.head_sha256 }}\n', '      HEAD_SHA256: ${{ needs.build.outputs.head_comment }}\n'],
+    ['publish.yml', 'verify', '      TARGET: ${{ inputs.target }}\n', '      TARGET: production\n'],
+    ['publish.yml', 'build', '      REPAIR: ${{ inputs.repair }}\n', '      REPAIR: ${{ inputs.repair }}\n      NODE_OPTIONS: --import=./x.mjs\n'],
+    ['resign.yml', 'sign', '      HEAD_SHA256: ${{ needs.head.outputs.head_sha256 }}\n', '      HEAD_SHA256: ${{ needs.check.outputs.needed }}\n'],
+    ['resign.yml', 'head', '    timeout-minutes: 120\n', '    timeout-minutes: 120\n    env:\n      TARGET: test\n'],
+    ['resign.yml', 'check', '    timeout-minutes: 30\n', '    timeout-minutes: 30\n    env:\n      TARGET: test\n'],
+  ]) {
+    test(`C-WF13 refuses a changed env on ${f} ${id}`, () => refuses('C-WF13', [{ file: f, job: id, from, to }], new RegExp(`^${f.replace('.', '\\.')} job ${id}: env must be exactly`)));
+  }
+  for (const f of ['publish.yml', 'resign.yml']) {
+    const F = f.replace('.', '\\.');
+    const HEAD_RE = new RegExp(`^${F} job upload: must be exactly \\{.*\\} apart from its steps \\(a changed upload job`);
+    test(`C-WF13 refuses a permission more on ${f} upload`, () => refuses('C-WF13', [up(f, '      actions: read\n', '      actions: read\n      id-token: write\n')], HEAD_RE));
+    test(`C-WF13 refuses another environment on ${f} upload`, () => refuses('C-WF13', [up(f, '    environment: mirror\n', '    environment: index\n')], HEAD_RE));
+    test(`C-WF13 refuses needs written as a list on ${f} upload`, () => refuses('C-WF13', [up(f, `    needs: ${f === 'publish.yml' ? 'build' : 'head'}\n`, `    needs: [${f === 'publish.yml' ? 'build' : 'head'}]\n`)], HEAD_RE));
+    test(`C-WF13 refuses a step more in ${f} upload`, () => refuses('C-WF13', [up(f, '      - name: Check the head again\n', '      - name: Note\n        run: echo note\n\n      - name: Check the head again\n')], new RegExp(`^${F} job upload: ${f === 'publish.yml' ? 14 : 13} steps, the pinned list has ${f === 'publish.yml' ? 13 : 12} \\(a changed upload job`)));
+  }
+  // Every key and every value of every upload step, one at a time, in memory: each change fails that step's pin.
+  test('C-WF13 refuses a change to any key or value of any upload step', () => {
+    let n = 0;
+    const paths = (v, at = []) => (typeof v === 'string' ? [[...at, null]]
+      : Array.isArray(v) ? v.flatMap((x, i) => paths(x, [...at, i]))
+        : Object.entries(v).flatMap(([k, x]) => [[...at, { key: k }], ...paths(x, [...at, k])]));
+    for (const f of ['publish.yml', 'resign.yml']) {
+      const F = f.replace('.', '\\.');
+      real.wf[f].doc.jobs.upload.steps.forEach((step, k) => {
+        for (const at of paths(step)) {
+          const doc = structuredClone(real.wf[f].doc);
+          let node = doc.jobs.upload.steps[k];
+          for (const seg of at.slice(0, -2)) node = node[seg];
+          const last = at[at.length - 1];
+          if (last === null) {
+            const parent = at.length > 1 ? at[at.length - 2] : null;
+            if (parent === null) continue;
+            node[parent] = `${node[parent]}x`;
+          } else {
+            if (at.length > 1) node = node[at[at.length - 2]];
+            node[`${last.key}x`] = node[last.key];
+            delete node[last.key];
+          }
+          const ws = { ...real, wf: { ...real.wf, [f]: { ...real.wf[f], doc } } };
+          const problems = RULES['C-WF13'](ws);
+          assert.ok(problems.some((p) => PIN_RE(F, k + 1).test(p)), `${f} upload step ${k + 1} ${JSON.stringify(at)}: ${JSON.stringify(problems)}`);
+          n += 1;
+        }
+      });
+    }
+    assert.equal(n, 189, `${n} mutants, expected 189 (one per key and value of the 25 upload steps)`);
+  });
 });
 
 describe('C-WF11 no reviewer is written in the repository; it is read from the environments', () => {
