@@ -1,0 +1,323 @@
+#!/usr/bin/env node
+// tools/auto-merge.mjs: the merge verdict for a pull request the project account opened (docs/RUNBOOK.md "Publishing"). The
+// coordinator merges such a pull request without the owner's "merge <H>" only on AUTO-MERGE ALLOWED, run from the trusted worktree;
+// then RUNBOOK 1.5 (the merge, its parents, the pull/<n>/merge tree) and 1.5a (merge-scope --read, check-envs) run as before. The
+// tool never merges, pushes, fetches or comments: it reads GitHub (gh api, GET only, eve-cyno/plugins only) and git plumbing.
+//
+// Usage: node tools/auto-merge.mjs --pr <n> --repo-dir <checkout> --head <H> [--desktop-dir <desktop checkout>] [--wasm-comments]
+//          [--archive-cache <dir>] [--mirror-url <prefix>|none]
+//   <H> is the pull request head by all 40 hex digits; <checkout> holds main <B>, origin/main and FETCH_HEAD as RUNBOOK 1.3 and 1.4
+//   leave them. --desktop-dir is needed for a vendor-only change (the vendor check); --wasm-comments lets the class wasm pass when the
+//   project account's WASM-CHECK PASS comment names each flagged version and its archive SHA-256. --archive-cache and --mirror-url go
+//   to check.mjs review unchanged.
+// The checks, in order; an error ends the run, every other failure is a reason and the run goes on:
+//   1. the pull request is open, into main, at head <H>, from eve-cyno/plugins, and its author is the required reviewer of the
+//      environment `index` (login and id, compared in memory);
+//   2. FETCH_HEAD is <H>, main is origin/main (<B>);
+//   3. the scope (merge-scope --merge-base --vendor): ENTRIES-ONLY, or VENDOR-ONLY on <B> itself, with no desktop downgrade and a
+//      passing vendor-host --check of <H>'s tree;
+//   4. every changed entry is first-party at <H> and at the merge base (when it is there); revoked.json is unchanged;
+//   5. the `checks` job of the pull request's newest check run succeeded on <B> (tools/lib/prrun.mjs);
+//   6. the review classes, recomputed with this worktree's check.mjs review on the trees of <B> and <H>: only new, first-party,
+//      maintenance (vendor-only) and wasm (with --wasm-comments and a matching comment for each flagged version);
+//   7. the reviewer's login and id are written nowhere in <H> (check-envs.mjs identityHits).
+// Verdicts (the last line): AUTO-MERGE ALLOWED <H> onto <B> (ENTRIES-ONLY|VENDOR-ONLY), exit 0; OWNER MERGE <reason>; <reason>...,
+// exit 3; ERROR: <one line>, exit 1; usage on stderr, exit 2. Every line is printable ASCII, and the reviewer's login and id are
+// never printed: each line has them replaced by <login> and <id>.
+import { execFile, spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { parseArgs } from 'node:util';
+import { identityHits } from './check-envs.mjs';
+import { mergeScope, shown } from './merge-scope.mjs';
+import { writeCommitTree } from './lib/basetree.mjs';
+import { REPO, HOST, getJson, oneLine, printableLine, runGh } from './lib/github.mjs';
+import { gitArgs, gitEnv } from './lib/gitsafe.mjs';
+import { prRun } from './lib/prrun.mjs';
+import { readReviewer } from './lib/reviewer.mjs';
+
+const TOOLS = path.dirname(fileURLToPath(import.meta.url));
+const USAGE = 'usage: node tools/auto-merge.mjs --pr <n> --repo-dir <checkout> --head <40-hex H> [--desktop-dir <desktop checkout>] '
+  + '[--wasm-comments] [--archive-cache <dir>] [--mirror-url <prefix>|none]';
+const HEX40 = /^[0-9a-f]{40}$/;
+const VMAN = 'vendor/eve-cyno-host/MANIFEST.json';
+const ALLOWED = new Set(['new', 'first-party']);
+const CLASSES = new Set(['new', 'escalation', 'identity', 'first-party', 'engines', 'maintenance', 'multi-entry', 'revocation', 'lift', 'revoked', 'wasm']);
+const SHOWN_PATHS = 50;
+const CHILD_TIMEOUT_MS = 30 * 60_000;
+const MAX_BUFFER = 64 * 1024 * 1024;
+const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+const isId = (v) => Number.isSafeInteger(v) && v > 0;
+
+class Stop extends Error {}
+
+/** Runs git in `dir` (replace refs off, no redirecting variables): { code, out } with out as text, or { code: -1 } when it cannot run. */
+function git(dir, args, env) {
+  const r = spawnSync('git', gitArgs(dir, args), { env: gitEnv(env), maxBuffer: MAX_BUFFER, timeout: 120_000, windowsHide: true });
+  if (r.error) return { code: -1, out: '' };
+  return { code: r.status ?? -1, out: r.stdout.toString('utf8') };
+}
+/** The commit `rev` names in `dir`, or null. */
+function commitOf(dir, rev, env) {
+  const r = git(dir, ['rev-parse', '--verify', '--quiet', '--end-of-options', `${rev}^{commit}`], env);
+  const oid = r.out.trim();
+  return r.code === 0 && HEX40.test(oid) ? oid : null;
+}
+/** The text of the blob at `rev:p` in `dir`, or null when there is none. */
+function blobAt(dir, rev, p, env) {
+  const t = git(dir, ['cat-file', '-t', '--end-of-options', `${rev}:${p}`], env);
+  if (t.code !== 0 || t.out.trim() !== 'blob') return null;
+  const r = git(dir, ['cat-file', 'blob', `${rev}:${p}`], env);
+  return r.code === 0 ? r.out : null;
+}
+const parseJson = (s) => { try { return { value: JSON.parse(s) }; } catch { return null; } };
+
+/** The default vendor check: vendor-host.mjs --check of the tree `root` against a fresh make from desktop commit `rev`. */
+function runVendorHost({ desktopDir, rev, root, env }) {
+  const r = spawnSync(process.execPath, [path.join(TOOLS, 'vendor-host.mjs'), '--check', '--from', desktopDir, '--rev', rev, '--root', root],
+    { env, encoding: 'utf8', maxBuffer: MAX_BUFFER, timeout: CHILD_TIMEOUT_MS, windowsHide: true });
+  return { code: r.error ? -1 : (r.status ?? -1), stdout: r.stdout ?? '' };
+}
+
+/** Runs check.mjs review; resolves { code, stdout } (code -1: it did not run or was killed). */
+function runReview(args, env) {
+  return new Promise((resolve) => {
+    execFile(process.execPath, [path.join(TOOLS, 'check.mjs'), 'review', ...args], {
+      cwd: path.dirname(TOOLS), env: { ...env, GITHUB_ACTIONS: '' }, encoding: 'utf8', maxBuffer: MAX_BUFFER, timeout: CHILD_TIMEOUT_MS,
+      killSignal: 'SIGKILL', windowsHide: true,
+    }, (err, stdout) => resolve({ code: err ? (typeof err.code === 'number' ? err.code : -1) : 0, stdout: stdout ?? '' }));
+  });
+}
+
+/** Every issue comment of pull request `pr`: [{ login, id, body }] or { error }. */
+async function commentsOf(pr, env) {
+  const at = `repos/${REPO}/issues/${pr}/comments?per_page=100`;
+  const g = await runGh(['api', `--hostname=${HOST}`, '--method=GET', '-H', 'Accept: application/vnd.github+json', '-H',
+    'X-GitHub-Api-Version: 2022-11-28', '--paginate', '--slurp', at], { env });
+  if (g.error) return { error: `${at}: ${g.error}` };
+  if (g.code !== 0) return { error: `${at}: gh api exited ${g.code}: ${oneLine(g.stderr)}` };
+  const p = parseJson(g.stdout);
+  if (!p || !Array.isArray(p.value) || !p.value.every(Array.isArray)) return { error: `${at}: the answer is not a list of pages` };
+  const out = [];
+  for (const c of p.value.flat()) {
+    if (!isObj(c) || !isObj(c.user) || typeof c.user.login !== 'string' || !isId(c.user.id) || typeof c.body !== 'string') {
+      return { error: `${at}: a comment has no user login, user id or body` };
+    }
+    out.push({ login: c.user.login, id: c.user.id, body: c.body });
+  }
+  return { comments: out };
+}
+
+/** The verdict; returns the exit code. `out` and `err` take one line each. `vendorCheck` replaces the vendor-host run (tests). */
+export async function autoMerge(argv, { env = process.env, out = (l) => console.log(l), err = (l) => console.error(l), vendorCheck = null } = {}) {
+  let o;
+  try {
+    o = parseArgs({
+      args: argv, strict: true, allowPositionals: false, options: {
+        pr: { type: 'string' }, 'repo-dir': { type: 'string' }, head: { type: 'string' }, 'desktop-dir': { type: 'string' },
+        'wasm-comments': { type: 'boolean' }, 'archive-cache': { type: 'string' }, 'mirror-url': { type: 'string' },
+      },
+    }).values;
+  } catch (e) {
+    err(`${printableLine(e.message)}\n${USAGE}`);
+    return 2;
+  }
+  const isDir = (d) => { try { return fs.statSync(d).isDirectory(); } catch { return false; } };
+  const bad = !/^[1-9][0-9]{0,9}$/.test(o.pr ?? '') ? '--pr: a positive integer'
+    : !HEX40.test(o.head ?? '') ? '--head: all 40 lower-case hex digits of <H>'
+      : !o['repo-dir'] || !isDir(o['repo-dir']) ? '--repo-dir: an existing folder'
+        : o['desktop-dir'] !== undefined && !isDir(o['desktop-dir']) ? '--desktop-dir: an existing folder' : null;
+  if (bad) {
+    err(`${bad}\n${USAGE}`);
+    return 2;
+  }
+  const pr = Number(o.pr);
+  const H = o.head;
+  const repoDir = path.resolve(o['repo-dir']);
+
+  let who = null;
+  const mask = (s) => {
+    let t = printableLine(s);
+    if (who) {
+      t = t.replace(new RegExp(who.login.replace(/[-]/g, '\\-'), 'gi'), '<login>')
+        .replace(new RegExp(`(?<![0-9])${who.id}(?![0-9])`, 'g'), '<id>');
+    }
+    return t;
+  };
+  const say = (l) => out(mask(l));
+  const stop = (why) => { throw new Stop(why); };
+  const reasons = [];
+  const reason = (r) => { reasons.push(r); say(`REASON ${r}`); };
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'auto-merge-'));
+
+  try {
+    // 1. The pull request. The reviewer first, so every later line can be masked.
+    const r = await readReviewer('index', { env });
+    if (r.error) stop(r.error);
+    who = { login: r.login, id: r.id };
+    const p = await getJson(`repos/${REPO}/pulls/${pr}`, { env });
+    if (p.error) stop(p.error);
+    const d = p.value;
+    if (!isObj(d) || typeof d.state !== 'string' || !isObj(d.base) || typeof d.base.ref !== 'string' || !isObj(d.head)
+      || typeof d.head.sha !== 'string' || (d.head.repo !== null && !isObj(d.head.repo)) || !isObj(d.user)
+      || typeof d.user.login !== 'string' || !isId(d.user.id)) {
+      stop(`repos/${REPO}/pulls/${pr}: the answer is not a pull request with state, base, head and user`);
+    }
+    if (d.number !== undefined && d.number !== pr) stop(`repos/${REPO}/pulls/${pr}: the answer names another pull request`);
+    if (d.state !== 'open') reason('PR is not open');
+    if (d.base.ref !== 'main') reason('PR base is not main');
+    if (d.head.sha !== H) reason(`PR head is not ${H}`);
+    if (!isObj(d.head.repo) || d.head.repo.full_name !== REPO) reason(`head repository is not ${REPO}`);
+    if (d.user.login !== who.login || d.user.id !== who.id) reason('author is not the project account');
+
+    // 2. The checkout, as RUNBOOK 1.3 and 1.4 leave it; nothing is fetched.
+    if (commitOf(repoDir, H, env) !== H) stop(`${H} is not a commit of ${shown(repoDir)} (fetch the pull request head first)`);
+    const B = commitOf(repoDir, 'refs/heads/main', env);
+    if (!B) stop(`${shown(repoDir)} has no branch main`);
+    if (commitOf(repoDir, 'refs/remotes/origin/main', env) !== B) reason('main is not origin/main');
+    if (commitOf(repoDir, 'FETCH_HEAD', env) !== H) reason(`FETCH_HEAD is not ${H}`);
+    say(`base ${B}, head ${H}`);
+
+    // 3. The scope.
+    const s = mergeScope({ repoDir, base: B, head: H, mergeBase: true, vendor: true, env });
+    if (!s.ok) stop(`merge-scope: ${s.why}`);
+    const mb = git(repoDir, ['merge-base', '--all', '--end-of-options', B, H], env);
+    const bases = mb.out.split('\n').filter(Boolean);
+    if (mb.code !== 0 || bases.length !== 1 || !HEX40.test(bases[0])) stop(`${B} and ${H} do not have exactly one merge base`);
+    const MB = bases[0];
+    const names = git(repoDir, ['diff-tree', '-r', '-z', '--name-only', '--no-renames', '--end-of-options', MB, H], env);
+    if (names.code !== 0) stop('git diff-tree of the merge base and <H> failed');
+    const changed = names.out.split('\0').filter(Boolean);
+    const kind = s.owner.length === 0 ? 'ENTRIES-ONLY' : s.vendorOnly ? 'VENDOR-ONLY' : 'OWNER';
+    say(`scope ${kind}, ${changed.length} paths changed from the merge base ${MB}`);
+    if (kind === 'OWNER') {
+      const n = s.owner.length;
+      reason(`scope OWNER ${s.owner.slice(0, SHOWN_PATHS).map(shown).join(' ')}${n > SHOWN_PATHS ? ` ... (${n} paths in all)` : ''}`);
+    }
+    if (changed.length === 0) reason('no change');
+    if (kind === 'VENDOR-ONLY') {
+      const before = reasons.length;
+      if (MB !== B) reason('vendor change not on current base');
+      const desk = o['desktop-dir'] ? path.resolve(o['desktop-dir']) : null;
+      if (!desk) reason('vendor check not run');
+      const commitIn = (rev) => {
+        const t = blobAt(repoDir, rev, VMAN, env);
+        const j = t === null ? null : parseJson(t);
+        const c = j && isObj(j.value) && isObj(j.value.desktop) ? j.value.desktop.commit : null;
+        return typeof c === 'string' && HEX40.test(c) ? c : null;
+      };
+      const DB = commitIn(B);
+      const D = commitIn(H);
+      if (!DB || !D) reason('vendor manifest missing or unreadable');
+      else if (desk) {
+        const a = git(desk, ['merge-base', '--is-ancestor', '--end-of-options', DB, D], env);
+        if (a.code === 1) reason(`vendor downgrade (desktop ${DB.slice(0, 12)} on the base is not an ancestor of ${D.slice(0, 12)})`);
+        else if (a.code !== 0) reason('vendor check failed');
+      }
+      if (reasons.length === before && desk && D) {
+        const root = path.join(tmp, 'vendor-root');
+        const w = writeCommitTree({ repo: repoDir, rev: H, out: root });
+        let ok = false;
+        if (w.ok) {
+          try {
+            const v = await (vendorCheck ?? runVendorHost)({ desktopDir: desk, rev: D, root, env });
+            const pass = new RegExp(`^PASS vendor/eve-cyno-host equals a fresh make from desktop ${D.slice(0, 12)} \\(\\d+ files\\)$`);
+            ok = isObj(v) && v.code === 0 && typeof v.stdout === 'string' && v.stdout.split('\n').some((l) => pass.test(l.trimEnd()));
+          } catch { ok = false; }
+        }
+        if (!ok) reason('vendor check failed');
+        else say(`vendor check PASS for desktop ${D.slice(0, 12)}`);
+      }
+    }
+
+    // 4. First party: every changed entry, at <H> and at the merge base.
+    for (const f of changed) {
+      if (f === 'revoked.json') { reason('revocation'); continue; }
+      const m = /^entries\/(.+)\.json$/.exec(f);
+      if (!m || m[1].includes('/')) continue;
+      const fp = (rev) => {
+        const t = blobAt(repoDir, rev, f, env);
+        if (t === null) return null;
+        const j = parseJson(t);
+        return Boolean(j && isObj(j.value) && j.value.firstParty === true);
+      };
+      const atH = fp(H);
+      const atMB = fp(MB);
+      if (atH !== true || atMB === false) reason(`third-party entry ${shown(m[1])}`);
+    }
+
+    // 5. The checks job on <B>.
+    const run = await prRun({ pr, head: H, env });
+    const detail = run.error ? run.error
+      : run.jobs?.checks !== 'success' ? `the checks job concluded ${oneLine(run.jobs?.checks)}`
+        : run.base !== B ? `the checks job ran on base ${oneLine(run.base)}` : null;
+    if (detail) reason(`checks not green on ${B} (${oneLine(detail)})`);
+    else say(`checks job success on ${B} (run ${run.runId})`);
+
+    // 6. The review classes, recomputed on the trees of <B> and <H>.
+    const TB = path.join(tmp, 'base');
+    const TH = path.join(tmp, 'head');
+    const wb = writeCommitTree({ repo: repoDir, rev: B, out: TB });
+    const wh = wb.ok ? writeCommitTree({ repo: repoDir, rev: H, out: TH }) : wb;
+    if (!wh.ok) reason(`review not run (${oneLine(wh.why)})`);
+    else {
+      const args = ['--base', TB, '--head', TH, '--author', who.login];
+      if (o['archive-cache'] !== undefined) args.push('--archive-cache', o['archive-cache']);
+      if (o['mirror-url'] !== undefined) args.push('--mirror-url', o['mirror-url']);
+      const c = await runReview(args, env);
+      const lines = c.stdout.split('\n').map((l) => l.trimEnd()).filter(Boolean);
+      const last = lines.at(-1) ?? '';
+      let classes = null;
+      if (last === 'NO REVIEW NEEDED' && c.code === 0) classes = [];
+      else if (/^CHECKS FAILED [0-9]+$/.test(last) && c.code === 1) reason('review checks failed');
+      else if (/^NEEDS REVIEW [a-z-]+(?: [a-z-]+)*$/.test(last) && c.code === 3) {
+        classes = last.slice('NEEDS REVIEW '.length).split(' ');
+        if (!classes.every((x) => CLASSES.has(x))) stop('check.mjs review named a class this tool does not know');
+      } else stop(`check.mjs review gave no verdict this tool reads (exit ${c.code})`);
+      for (const x of classes ?? []) {
+        if (ALLOWED.has(x) || (x === 'maintenance' && kind === 'VENDOR-ONLY')) continue;
+        if (x !== 'wasm') { reason(`class ${x}`); continue; }
+        if (!o['wasm-comments']) { reason('class wasm (--wasm-comments not given)'); continue; }
+        const flagged = lines.map((l) => /^FLAG wasm C10 (\S+) (\S+): /.exec(l)).filter(Boolean).map((m) => ({ id: m[1], version: m[2] }));
+        if (flagged.length === 0) { reason('class wasm (no FLAG wasm line to match)'); continue; }
+        const cs = await commentsOf(pr, env);
+        if (cs.error) stop(cs.error);
+        const mine = cs.comments.filter((x2) => x2.login === who.login && x2.id === who.id)
+          .map((x2) => x2.body.split('\n').map((l) => l.trim()).filter(Boolean).at(-1) ?? '');
+        for (const f of flagged) {
+          const t = /^[a-z0-9.-]+$/.test(f.id) ? (() => { try { return fs.readFileSync(path.join(TH, 'entries', `${f.id}.json`), 'utf8'); } catch { return null; } })() : null;
+          const e = t === null ? null : parseJson(t);
+          const v = e && isObj(e.value) && Array.isArray(e.value.versions) ? e.value.versions.find((x2) => isObj(x2) && x2.version === f.version) : null;
+          const sha = v && typeof v.sha256 === 'string' && /^[0-9a-f]{64}$/.test(v.sha256) ? v.sha256 : null;
+          if (!sha || !mine.includes(`WASM-CHECK PASS ${f.id}@${f.version} sha256 ${sha}`)) {
+            reason(`class wasm (no WASM-CHECK PASS comment for ${shown(f.id)}@${shown(f.version)})`);
+          }
+        }
+      }
+    }
+
+    // 7. The reviewer's identity, nowhere in <H>.
+    const id = await identityHits(repoDir, H, who, env);
+    if (id.error) stop(id.error);
+    if (id.paths.length || id.files.length || id.commits.length) reason(`reviewer identity written at ${H}`);
+
+    if (reasons.length === 0 && (kind === 'ENTRIES-ONLY' || kind === 'VENDOR-ONLY')) {
+      say(`AUTO-MERGE ALLOWED ${H} onto ${B} (${kind})`);
+      return 0;
+    }
+    if (reasons.length === 0) stop('no reason found, but the scope is not ENTRIES-ONLY or VENDOR-ONLY');
+    say(`OWNER MERGE ${reasons.join('; ')}`);
+    return 3;
+  } catch (e) {
+    say(`ERROR: ${e instanceof Stop ? e.message : `unexpected failure (${e?.message ?? e})`}`);
+    return 1;
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  process.exitCode = await autoMerge(process.argv.slice(2));
+}

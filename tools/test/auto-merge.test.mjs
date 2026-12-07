@@ -1,0 +1,415 @@
+// AM-*: tools/auto-merge.mjs, the merge verdict of a pull request the project account opened (plugins-flow plan, task T3). Each case
+// is a temp index repository (main <B>, the pull request head <H>, origin/main and FETCH_HEAD set as RUNBOOK "Publishing" 1.3 and
+// 1.4 leave them), the stub gh (ghstub.mjs: the pull request, the environment `index` that names the reviewer, the check run and its
+// log, the issue comments) and an archive cache, so no case reaches the network. Every refusal has its own case; the last case
+// checks that no output of any case holds the reviewer's login or id.
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { after, describe, test } from 'node:test';
+import { autoMerge } from '../auto-merge.mjs';
+import { REVIEWER, envDoc, makeGhStub, stubEnv } from './ghstub.mjs';
+import { cacheArchive, manifest, pluginEntry, pluginZip, run as runTool, sha, version, writeTree } from './trees.mjs';
+
+const temps = [];
+after(() => { for (const t of temps) fs.rmSync(t, { recursive: true, force: true }); });
+const BIN = makeGhStub(temps);
+const tempDir = (name) => { const t = fs.mkdtempSync(path.join(os.tmpdir(), `am-${name}-`)); temps.push(t); return t; };
+
+/** Every stdout and stderr text of every case: the last case looks for the reviewer's login and id in it. */
+const SEEN = [];
+
+const GIT_ENV = {
+  ...process.env, GIT_AUTHOR_NAME: 'test', GIT_AUTHOR_EMAIL: 'test@example.invalid', GIT_COMMITTER_NAME: 'test',
+  GIT_COMMITTER_EMAIL: 'test@example.invalid', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null',
+};
+const git = (dir, ...a) => {
+  const r = spawnSync('git', ['-C', dir, ...a], { encoding: 'utf8', env: GIT_ENV });
+  if (r.status !== 0) throw new Error(`git ${a.join(' ')}: ${r.stderr}`);
+  return r.stdout.trim();
+};
+/** Replaces the working tree of `dir` (all but .git) with the tree `spec` (writeTree), commits it and returns the commit. */
+const commitTree = (dir, spec, msg) => {
+  for (const n of fs.readdirSync(dir)) if (n !== '.git') fs.rmSync(path.join(dir, n), { recursive: true, force: true });
+  writeTree(dir, spec);
+  git(dir, 'add', '-A');
+  git(dir, 'commit', '-q', '--allow-empty', '-m', msg);
+  return git(dir, 'rev-parse', 'HEAD');
+};
+
+const PR = 12;
+const R = 'repos/eve-cyno/plugins';
+const FP = 'dev.evecyno.board';
+const W = '^1.30.0';
+const SEALED = Object.freeze({ characters: 'selected' });
+const VMAN = 'vendor/eve-cyno-host/MANIFEST.json';
+const VFILE = 'vendor/eve-cyno-host/host/dist/a.js';
+
+/** A first-party entry as the project writes one: author EVE-Cyno, firstParty true, no maintainers (C3). */
+const fpEntry = (versions, over = {}) => {
+  const e = pluginEntry(versions, { id: FP, name: 'Intel Board', author: 'EVE-Cyno', firstParty: true, source: null, ...over });
+  delete e.maintainers;
+  return e;
+};
+const fpZip = (over = {}) => pluginZip(manifest({ id: FP, author: 'EVE-Cyno', ...over }));
+const A100 = fpZip();
+const A110 = fpZip({ version: '1.1.0', permissions: { characters: 'selected', network: ['https://api.example.com', 'https://other.example.com'] } });
+const AWASM = fpZip({ engines: { 'eve-cyno-api': W }, permissions: SEALED, wasm: true });
+const V100 = version('1.0.0', A100);
+const V110 = version('1.1.0', A110, { permissions: { characters: 'selected', network: ['https://api.example.com', 'https://other.example.com'] } });
+const VWASM = version('1.0.0', AWASM, { engines: W, permissions: SEALED });
+const CACHE = tempDir('cache');
+for (const a of [A100, A110, AWASM]) cacheArchive(CACHE, a);
+
+/** The third-party entry every base holds (no archive is read for it while it is unchanged). */
+const THIRD = pluginEntry([version('1.0.0', Buffer.from('third-party archive'))]);
+const vendorFiles = (commit, js = 'module.exports = 1;\n') => ({
+  [VMAN]: `${JSON.stringify({ schema: 1, desktop: { commit }, files: { 'host/dist/a.js': sha(Buffer.from(js)) }, hostApi: '1.30.0' })}\n`,
+  [VFILE]: js,
+});
+
+/** A desktop checkout with two commits D0 then D1 (no origin/main: the real vendor-host --check refuses it). */
+const DESK = tempDir('desktop');
+git(DESK, 'init', '-q', '-b', 'main');
+fs.writeFileSync(path.join(DESK, 'a.txt'), '0\n');
+git(DESK, 'add', '-A'); git(DESK, 'commit', '-q', '-m', 'D0');
+const D0 = git(DESK, 'rev-parse', 'HEAD');
+fs.writeFileSync(path.join(DESK, 'a.txt'), '1\n');
+git(DESK, 'add', '-A'); git(DESK, 'commit', '-q', '-m', 'D1');
+const D1 = git(DESK, 'rev-parse', 'HEAD');
+
+const BASE = { entries: [THIRD], files: vendorFiles(D0) };
+
+/**
+ * A repository with main <B> = `base`, the pull request branch <H> = `head` on top of it, origin/main at main and FETCH_HEAD at <H>.
+ * `later`: a tree committed on main after <H> branched (main and origin/main move to it). `fetch`: FETCH_HEAD names this instead.
+ * `origin`: origin/main is set to this instead of main.
+ */
+function repo({ base = BASE, head, later = null, fetch = null, origin = null }) {
+  const dir = tempDir('repo');
+  git(dir, 'init', '-q', '-b', 'main');
+  let B = commitTree(dir, base, 'B');
+  git(dir, 'checkout', '-q', '-b', 'pr');
+  const H = commitTree(dir, head, 'H');
+  git(dir, 'checkout', '-q', 'main');
+  if (later) B = commitTree(dir, later, 'later');
+  git(dir, 'update-ref', 'refs/remotes/origin/main', origin ?? B);
+  fs.writeFileSync(path.join(dir, '.git', 'FETCH_HEAD'), `${fetch ?? H}\t\tbranch 'pr' of https://github.com/eve-cyno/plugins\n`);
+  return { dir, B, H };
+}
+
+// ---- the stub gh's answers ----------------------------------------------------------------------------------------------------------
+const ESC = '\x1b';
+let tick = 0;
+const ts = () => `2026-12-07T12:01:00.${String(1000000 + tick++).slice(1)}0Z `;
+const echo = (s) => `${ESC}[36;1m${s}${ESC}[0m`;
+const BASE_SCRIPT = [
+  'set -euo pipefail',
+  `base=$(git rev-parse --verify --quiet 'HEAD^1^{commit}') || { echo "::error::the checked-out merge commit has no base parent"; exit 1; }`,
+  'mkdir -m 700 "$RUNNER_TEMP/base"',
+  'node tools/base-tree.mjs --rev "$base" --out "$RUNNER_TEMP/base"',
+  'echo "base $base, head $(git rev-parse HEAD)"',
+];
+const step = (script, out) => [`##[group]Run ${script[0]}`, ...script.map(echo), 'shell: /usr/bin/bash -e {0}', '##[endgroup]', ...out];
+const logText = (base) => {
+  const M = 'c'.repeat(40);
+  const lines = [
+    '##[group]Runner Image', 'Image: ubuntu-24.04', '##[endgroup]',
+    ...step(['npm ci --ignore-scripts'], ['added 6 packages, and audited 7 packages in 509ms']),
+    ...step(BASE_SCRIPT, [`BASE TREE ${base}: 9 paths written by git ls-tree and git cat-file (no .gitattributes applied)`, `base ${base}, head ${M}`]),
+    ...step(['node tools/check.mjs refuse --base "$RUNNER_TEMP/base" --head . --summary "$GITHUB_STEP_SUMMARY"'], ['CHECKS PASSED']),
+    'Cleaning up orphan processes',
+  ];
+  return `﻿${lines.map((l) => ts() + l).join('\n')}\n`;
+};
+
+const prDoc = (H, o = {}) => ({
+  number: PR, state: 'open',
+  base: { ref: 'main', repo: { full_name: 'eve-cyno/plugins' } },
+  head: { sha: H, ref: 'pr', repo: { full_name: 'eve-cyno/plugins' } },
+  user: { login: REVIEWER.login, id: REVIEWER.id, type: 'User' },
+  ...o,
+});
+const comment = (body, user = { login: REVIEWER.login, id: REVIEWER.id }) => ({ id: Math.floor(Math.random() * 1e9) + 1, user, body });
+
+/** The stub's routes for the repository `r`: `pr` overrides the pull request, `checks` the checks job's conclusion, `logBase` the base it printed. */
+function routes(r, { pr = {}, checks = 'success', logBase = r.B, comments = [], drop = [], raw = {} } = {}) {
+  const run = {
+    id: 1001, name: 'check', path: '.github/workflows/check.yml', event: 'pull_request', head_sha: r.H, run_attempt: 1,
+    status: 'completed', conclusion: checks === 'success' ? 'success' : 'failure', created_at: '2026-12-07T12:00:33Z',
+    pull_requests: [{ number: PR, head: { sha: r.H }, base: { ref: 'main' } }], head_repository: { full_name: 'eve-cyno/plugins' },
+  };
+  const job = (id, name, conclusion = 'success') => ({ id, run_id: 1001, run_attempt: 1, head_sha: r.H, name, status: 'completed', conclusion });
+  const all = {
+    [`GET ${R}/pulls/${PR}`]: { stdout: prDoc(r.H, pr) },
+    [`GET ${R}/environments/index`]: { stdout: envDoc('index') },
+    [`GET ${R}/actions/workflows/check.yml/runs?event=pull_request&head_sha=${r.H}&per_page=100`]: { stdout: [{ total_count: 1, workflow_runs: [run] }] },
+    [`GET ${R}/actions/runs/1001/attempts/1/jobs?per_page=100`]: { stdout: [{ total_count: 3, jobs: [job(11, 'verify-vendor'), job(12, 'checks', checks), job(13, 'review', 'failure')] }] },
+    [`GET ${R}/actions/jobs/12/logs`]: { stdout: logText(logBase) },
+    [`GET ${R}/issues/${PR}/comments?per_page=100`]: { stdout: [comments] },
+  };
+  for (const d of drop) delete all[`GET ${R}/${d}`];
+  for (const [k, v] of Object.entries(raw)) all[`GET ${R}/${k}`] = v;
+  return all;
+}
+
+/** Runs the tool in this process: { code, out, err, last, reasons, calls }. */
+async function verdict(r, { args = [], desktop = false, vendorCheck, ...o } = {}) {
+  const { env, log } = stubEnv(BIN, routes(r, o), temps);
+  const out = [];
+  const err = [];
+  const argv = ['--pr', String(PR), '--repo-dir', r.dir, '--head', r.H, '--archive-cache', CACHE, '--mirror-url', 'none',
+    ...(desktop ? ['--desktop-dir', DESK] : []), ...args];
+  const code = await autoMerge(argv, { env, out: (l) => out.push(l), err: (l) => err.push(l), ...(vendorCheck ? { vendorCheck } : {}) });
+  const text = out.join('\n');
+  SEEN.push(text, err.join('\n'));
+  const last = out.at(-1) ?? '';
+  const reasons = last.startsWith('OWNER MERGE ') ? last.slice('OWNER MERGE '.length).split('; ') : [];
+  return { code, out: text, err: err.join('\n'), last, reasons, calls: log() };
+}
+const refused = (v, re) => {
+  assert.equal(v.code, 3, `${v.out}\n${v.err}`);
+  assert.ok(v.reasons.some((x) => re.test(x)), `a reason matching ${re} in: ${v.last}\n${v.err}`);
+};
+const passVendor = (calls) => (o) => {
+  let vfile = null;
+  try { vfile = fs.readFileSync(path.join(o.root, VFILE), 'utf8'); } catch { /* left null */ }
+  calls.push({ ...o, vfile });
+  return { code: 0, stdout: `vendor-host: desktop ${o.rev.slice(0, 12)} is on desktop main\nPASS vendor/eve-cyno-host equals a fresh make from desktop ${o.rev.slice(0, 12)} (2 files)\n` };
+};
+
+const NEW_FP = { entries: [THIRD, fpEntry([V100])], files: vendorFiles(D0) };
+
+describe('auto-merge.mjs: allowed', () => {
+  test('AM-allowed-entries: a new first-party entry, checks green on <B>, classes new and first-party', async () => {
+    const r = repo({ head: NEW_FP });
+    const v = await verdict(r);
+    assert.equal(v.code, 0, `${v.out}\n${v.err}`);
+    assert.equal(v.last, `AUTO-MERGE ALLOWED ${r.H} onto ${r.B} (ENTRIES-ONLY)`);
+    for (const c of v.calls) assert.ok(c.includes('--hostname=github.com') && c.includes('--method=GET'), `a read-only call to github.com: ${c}`);
+    assert.ok(v.calls.every((c) => c.at(-1).startsWith(`${R}/`)), 'every call names eve-cyno/plugins');
+  });
+  test('AM-allowed-vendor: a vendor-only change on the current base whose vendor check passes', async () => {
+    const r = repo({ head: { entries: [THIRD], files: vendorFiles(D1, 'module.exports = 2;\n') } });
+    const calls = [];
+    const v = await verdict(r, { desktop: true, vendorCheck: passVendor(calls) });
+    assert.equal(v.code, 0, `${v.out}\n${v.err}`);
+    assert.equal(v.last, `AUTO-MERGE ALLOWED ${r.H} onto ${r.B} (VENDOR-ONLY)`);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].desktopDir, DESK);
+    assert.equal(calls[0].rev, D1, 'the desktop commit of the head MANIFEST.json');
+    assert.equal(calls[0].vfile, 'module.exports = 2;\n', 'the root is the tree of <H>');
+  });
+  test('AM-allowed-wasm: a new first-party wasm entry with the project account\'s WASM-CHECK PASS comment', async () => {
+    const r = repo({ head: { entries: [THIRD, fpEntry([VWASM])], files: vendorFiles(D0) } });
+    const body = `R2 rebuilt 1 .wasm from the source; R3 found no load outside the archive.\n\nWASM-CHECK PASS ${FP}@1.0.0 sha256 ${sha(AWASM)}\n`;
+    const v = await verdict(r, { args: ['--wasm-comments'], comments: [comment('unrelated'), comment(body)] });
+    assert.equal(v.code, 0, `${v.out}\n${v.err}`);
+    assert.equal(v.last, `AUTO-MERGE ALLOWED ${r.H} onto ${r.B} (ENTRIES-ONLY)`);
+  });
+});
+
+describe('auto-merge.mjs: refusals (OWNER MERGE, exit 3)', () => {
+  test('AM-author: a pull request another account opened', async () => {
+    const r = repo({ head: NEW_FP });
+    refused(await verdict(r, { pr: { user: { login: 'someone-else', id: 42, type: 'User' } } }), /^author is not the project account$/);
+    refused(await verdict(r, { pr: { user: { login: REVIEWER.login, id: 42, type: 'User' } } }), /^author is not the project account$/);
+    refused(await verdict(r, { pr: { user: { login: 'someone-else', id: REVIEWER.id, type: 'User' } } }), /^author is not the project account$/);
+  });
+  test('AM-fork: a head repository other than eve-cyno/plugins', async () => {
+    const r = repo({ head: NEW_FP });
+    refused(await verdict(r, { pr: { head: { sha: r.H, ref: 'pr', repo: { full_name: 'someone/plugins' } } } }), /^head repository is not eve-cyno\/plugins$/);
+  });
+  test('AM-closed: a closed pull request', async () => {
+    const r = repo({ head: NEW_FP });
+    refused(await verdict(r, { pr: { state: 'closed' } }), /^PR is not open$/);
+  });
+  test('AM-base-ref: a pull request into another branch', async () => {
+    const r = repo({ head: NEW_FP });
+    refused(await verdict(r, { pr: { base: { ref: 'other', repo: { full_name: 'eve-cyno/plugins' } } } }), /^PR base is not main$/);
+  });
+  test('AM-head: the pull request head moved past <H>', async () => {
+    const r = repo({ head: NEW_FP });
+    refused(await verdict(r, { pr: { head: { sha: 'd'.repeat(40), ref: 'pr', repo: { full_name: 'eve-cyno/plugins' } } } }), /^PR head is not /);
+  });
+  test('AM-fetch-head: FETCH_HEAD names another commit', async () => {
+    const r = repo({ head: NEW_FP, fetch: 'e'.repeat(40) });
+    refused(await verdict(r), /^FETCH_HEAD is not /);
+  });
+  test('AM-origin: main differs from origin/main', async () => {
+    const r = repo({ head: NEW_FP, later: { ...BASE, revoked: [], files: { ...vendorFiles(D0), 'README.md': 'x\n' } } });
+    git(r.dir, 'update-ref', 'refs/remotes/origin/main', `${r.B}~1`);
+    refused(await verdict(r), /^main is not origin\/main$/);
+  });
+  test('AM-scope-owner: a change to a tool', async () => {
+    const r = repo({ head: { ...NEW_FP, files: { ...vendorFiles(D0), 'tools/x.mjs': 'export {};\n' } } });
+    refused(await verdict(r), /^scope OWNER tools\/x\.mjs$/);
+  });
+  test('AM-empty: a pull request that changes nothing', async () => {
+    const r = repo({ head: BASE });
+    refused(await verdict(r), /^no change$/);
+  });
+  test('AM-vendor-no-desktop: VENDOR-ONLY with no --desktop-dir', async () => {
+    const r = repo({ head: { entries: [THIRD], files: vendorFiles(D1, 'module.exports = 2;\n') } });
+    refused(await verdict(r), /^vendor check not run$/);
+  });
+  test('AM-vendor-failed: VENDOR-ONLY whose vendor check fails (the real vendor-host: desktop has no origin/main)', async () => {
+    const r = repo({ head: { entries: [THIRD], files: vendorFiles(D1, 'module.exports = 2;\n') } });
+    refused(await verdict(r, { desktop: true }), /^vendor check failed$/);
+  });
+  test('AM-vendor-no-pass-line: a vendor check that exits 0 without its PASS line for <D>', async () => {
+    const r = repo({ head: { entries: [THIRD], files: vendorFiles(D1, 'module.exports = 2;\n') } });
+    const wrong = () => ({ code: 0, stdout: `PASS vendor/eve-cyno-host equals a fresh make from desktop ${D0.slice(0, 12)} (2 files)\n` });
+    refused(await verdict(r, { desktop: true, vendorCheck: wrong }), /^vendor check failed$/);
+  });
+  test('AM-vendor-exit: a vendor check that prints its PASS line but exits non-zero', async () => {
+    const r = repo({ head: { entries: [THIRD], files: vendorFiles(D1, 'module.exports = 2;\n') } });
+    const odd = (o) => ({ code: 1, stdout: `PASS vendor/eve-cyno-host equals a fresh make from desktop ${o.rev.slice(0, 12)} (2 files)\n` });
+    refused(await verdict(r, { desktop: true, vendorCheck: odd }), /^vendor check failed$/);
+  });
+  test('AM-vendor-stale-base: a vendor-only change whose merge base is not the current <B>', async () => {
+    const r = repo({ head: { entries: [THIRD], files: vendorFiles(D1, 'module.exports = 2;\n') }, later: { ...BASE, revoked: [{ id: 'dev.example.gone', reason: 'x' }] } });
+    const calls = [];
+    refused(await verdict(r, { desktop: true, vendorCheck: passVendor(calls) }), /^vendor change not on current base$/);
+    assert.equal(calls.length, 0, 'no vendor check runs on a stale base');
+  });
+  test('AM-vendor-downgrade: the head pins a desktop commit older than the base', async () => {
+    const r = repo({ base: { entries: [THIRD], files: vendorFiles(D1) }, head: { entries: [THIRD], files: vendorFiles(D0, 'module.exports = 2;\n') } });
+    const calls = [];
+    refused(await verdict(r, { desktop: true, vendorCheck: passVendor(calls) }), /^vendor downgrade/);
+    assert.equal(calls.length, 0);
+  });
+  test('AM-vendor-manifest-deleted: the head deletes MANIFEST.json', async () => {
+    const files = vendorFiles(D1, 'module.exports = 2;\n');
+    delete files[VMAN];
+    const r = repo({ head: { entries: [THIRD], files } });
+    refused(await verdict(r, { desktop: true, vendorCheck: passVendor([]) }), /^vendor manifest missing or unreadable$/);
+  });
+  test('AM-vendor-manifest-unreadable: the base MANIFEST.json is not JSON', async () => {
+    const r = repo({ base: { entries: [THIRD], files: { ...vendorFiles(D0), [VMAN]: 'not json\n' } }, head: { entries: [THIRD], files: vendorFiles(D1) } });
+    refused(await verdict(r, { desktop: true, vendorCheck: passVendor([]) }), /^vendor manifest missing or unreadable$/);
+  });
+  test('AM-third-party: a changed third-party entry', async () => {
+    const r = repo({ head: { entries: [{ ...THIRD, summary: 'Intel reports on a bigger map' }], files: vendorFiles(D0) } });
+    refused(await verdict(r), /^third-party entry dev\.example\.intel$/);
+  });
+  test('AM-third-party-new: a new entry that is not first-party', async () => {
+    const other = pluginEntry([version('1.0.0', Buffer.from('another third-party archive'))], { id: 'dev.example.other', name: 'Other' });
+    const r = repo({ head: { entries: [THIRD, other], files: vendorFiles(D0) } });
+    refused(await verdict(r), /^third-party entry dev\.example\.other$/);
+  });
+  test('AM-stale-entries: an entries-only branch behind a main that changed a non-entry path (review sees maintenance)', async () => {
+    const r = repo({ head: NEW_FP, later: { ...BASE, files: { ...vendorFiles(D0), 'README.md': 'x\n' } } });
+    refused(await verdict(r), /^class maintenance$/);
+  });
+  test('AM-first-party-flip: firstParty set on an entry that is third-party at the merge base', async () => {
+    const r = repo({ head: { entries: [{ ...THIRD, firstParty: true }], files: vendorFiles(D0) } });
+    refused(await verdict(r), /^third-party entry dev\.example\.intel$/);
+  });
+  test('AM-revocation: revoked.json changed', async () => {
+    const r = repo({ head: { ...NEW_FP, revoked: [{ id: 'dev.example.gone', reason: 'x' }] } });
+    refused(await verdict(r), /^revocation$/);
+  });
+  test('AM-checks-failed: the checks job did not succeed', async () => {
+    const r = repo({ head: NEW_FP });
+    refused(await verdict(r, { checks: 'failure' }), /^checks not green on [0-9a-f]{40}/);
+  });
+  test('AM-checks-old-base: the checks job ran on an older base', async () => {
+    const r = repo({ head: NEW_FP });
+    const v = await verdict(r, { logBase: 'f'.repeat(40) });
+    refused(v, new RegExp(`^checks not green on ${r.B}`));
+  });
+  test('AM-checks-no-run: no check run at all', async () => {
+    const r = repo({ head: NEW_FP });
+    refused(await verdict(r, { drop: [`actions/workflows/check.yml/runs?event=pull_request&head_sha=${r.H}&per_page=100`] }), /^checks not green on /);
+  });
+  test('AM-escalation: an added first-party version that asks for more', async () => {
+    const r = repo({ base: { entries: [THIRD, fpEntry([V100])], files: vendorFiles(D0) }, head: { entries: [THIRD, fpEntry([V110, V100])], files: vendorFiles(D0) } });
+    refused(await verdict(r), /^class escalation$/);
+  });
+  test('AM-wasm-no-flag: wasm without --wasm-comments', async () => {
+    const r = repo({ head: { entries: [THIRD, fpEntry([VWASM])], files: vendorFiles(D0) } });
+    const body = `WASM-CHECK PASS ${FP}@1.0.0 sha256 ${sha(AWASM)}`;
+    refused(await verdict(r, { comments: [comment(body)] }), /^class wasm/);
+  });
+  test('AM-wasm-no-comment: wasm with no WASM-CHECK PASS comment', async () => {
+    const r = repo({ head: { entries: [THIRD, fpEntry([VWASM])], files: vendorFiles(D0) } });
+    refused(await verdict(r, { args: ['--wasm-comments'], comments: [comment('looks fine')] }), /^class wasm/);
+  });
+  test('AM-wasm-other-login: the comment is by another account', async () => {
+    const r = repo({ head: { entries: [THIRD, fpEntry([VWASM])], files: vendorFiles(D0) } });
+    const body = `WASM-CHECK PASS ${FP}@1.0.0 sha256 ${sha(AWASM)}`;
+    refused(await verdict(r, { args: ['--wasm-comments'], comments: [comment(body, { login: 'someone-else', id: 42 })] }), /^class wasm/);
+    refused(await verdict(r, { args: ['--wasm-comments'], comments: [comment(body, { login: REVIEWER.login, id: 42 })] }), /^class wasm/);
+    refused(await verdict(r, { args: ['--wasm-comments'], comments: [comment(body, { login: 'someone-else', id: REVIEWER.id })] }), /^class wasm/);
+  });
+  test('AM-wasm-other-sha: the comment names another SHA-256', async () => {
+    const r = repo({ head: { entries: [THIRD, fpEntry([VWASM])], files: vendorFiles(D0) } });
+    const body = `WASM-CHECK PASS ${FP}@1.0.0 sha256 ${sha(A100)}`;
+    refused(await verdict(r, { args: ['--wasm-comments'], comments: [comment(body)] }), /^class wasm/);
+  });
+  test('AM-identity: the reviewer\'s login written in the head', async () => {
+    const r = repo({ head: { entries: [THIRD, fpEntry([V100], { description: `Ask ${REVIEWER.login} about it.` })], files: vendorFiles(D0) } });
+    refused(await verdict(r), /^reviewer identity written at [0-9a-f]{40}$/);
+  });
+  test('AM-many: every failing check is a reason of its own', async () => {
+    const r = repo({ head: { ...NEW_FP, revoked: [{ id: 'dev.example.gone', reason: 'x' }] } });
+    const v = await verdict(r, { pr: { state: 'closed' }, checks: 'failure' });
+    refused(v, /^PR is not open$/);
+    refused(v, /^revocation$/);
+    refused(v, /^checks not green on /);
+  });
+});
+
+describe('auto-merge.mjs: errors and the command line', () => {
+  test('AM-error-reviewer: the environment cannot be read', async () => {
+    const r = repo({ head: NEW_FP });
+    const v = await verdict(r, { drop: ['environments/index'] });
+    assert.equal(v.code, 1, v.out);
+    assert.match(v.last, /^ERROR: /);
+  });
+  test('AM-error-pr: the pull request answer is not the expected shape', async () => {
+    const r = repo({ head: NEW_FP });
+    const v = await verdict(r, { pr: { user: 'not an object' } });
+    assert.equal(v.code, 1, v.out);
+    assert.match(v.last, /^ERROR: /);
+  });
+  test('AM-mask: an error text that holds the reviewer\'s login and id prints <login> and <id>', async () => {
+    const r = repo({ head: NEW_FP });
+    const raw = { [`pulls/${PR}`]: { exit: 1, stderr: `denied for ${REVIEWER.login.toUpperCase()} (${REVIEWER.id})\n` } };
+    const v = await verdict(r, { raw });
+    assert.equal(v.code, 1, v.out);
+    assert.match(v.last, /^ERROR: .*denied for <login> \(<id>\)/);
+  });
+  test('AM-error-head: <H> is not a commit of the checkout', async () => {
+    const r = repo({ head: NEW_FP });
+    const v = await verdict({ ...r, H: '9'.repeat(40) });
+    assert.equal(v.code, 1, v.out);
+    assert.match(v.last, /^ERROR: /);
+  });
+  test('AM-usage: bad arguments exit 2', async () => {
+    const none = await runTool('tools/auto-merge.mjs', []);
+    SEEN.push(none.stdout, none.stderr);
+    assert.equal(none.code, 2, none.stderr);
+    assert.match(none.stderr, /usage/);
+    const short = await runTool('tools/auto-merge.mjs', ['--pr', '12', '--repo-dir', '.', '--head', 'abc']);
+    SEEN.push(short.stdout, short.stderr);
+    assert.equal(short.code, 2, short.stderr);
+  });
+  test('AM-cli-owner: run as a command, a refusal prints OWNER MERGE and exits 3', async () => {
+    const r = repo({ head: { ...NEW_FP, files: { ...vendorFiles(D0), 'tools/x.mjs': 'export {};\n' } } });
+    const { env } = stubEnv(BIN, routes(r), temps);
+    const c = await runTool('tools/auto-merge.mjs', ['--pr', String(PR), '--repo-dir', r.dir, '--head', r.H, '--archive-cache', CACHE, '--mirror-url', 'none'], { env });
+    SEEN.push(c.stdout, c.stderr);
+    assert.equal(c.code, 3, c.stdout + c.stderr);
+    assert.match(c.stdout.trim().split('\n').at(-1), /^OWNER MERGE .*scope OWNER tools\/x\.mjs/);
+  });
+  test('AM-no-identity-printed: no output of any case holds the reviewer\'s login or id', () => {
+    assert.ok(SEEN.length > 40, `the cases above ran (${SEEN.length} outputs)`);
+    const all = SEEN.join('\n');
+    assert.ok(!all.toLowerCase().includes(REVIEWER.login.toLowerCase()), 'the login is never printed');
+    assert.ok(!all.includes(String(REVIEWER.id)), 'the id is never printed');
+  });
+});
