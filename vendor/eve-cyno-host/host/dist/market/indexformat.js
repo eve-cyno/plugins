@@ -372,6 +372,15 @@ function parseListing(x, prefix) {
     for (let i = 1; i < versions.length; i++)
         if (semver.eq(versions[i - 1].version, versions[i].version))
             drop('versions: a version is listed twice');
+    // Two versions that differ only in letter case (`1.0.0-RC.1`, `1.0.0-rc.1`) are distinct to semver but could share a key on a case-insensitive
+    // filesystem. Prerelease tags sort as ASCII, so the variants need not be neighbours here: every version goes through one set (build metadata dropped).
+    const folded = new Set();
+    for (const v of versions) {
+        const k = semver.parse(v.version.toLowerCase())?.version ?? v.version.toLowerCase();
+        if (folded.has(k))
+            drop('versions: a version is listed twice (letter case)');
+        folded.add(k);
+    }
     return { id: x.id, type, name: x.name, author: x.author, firstParty: x.firstParty === true, summary: x.summary,
         description: x.description, categories, source: x.source, versions };
 }

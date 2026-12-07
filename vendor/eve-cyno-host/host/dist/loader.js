@@ -51,6 +51,7 @@ const buildinfo_1 = require("./buildinfo");
 const errors_1 = require("./errors");
 const servebudget_1 = require("./servebudget");
 const grants_1 = require("./grants");
+const pregrant_1 = require("./pregrant");
 const manifest_1 = require("./manifest");
 const zipread_1 = require("./market/zipread");
 const firstpartyallow_1 = require("./firstpartyallow");
@@ -452,12 +453,13 @@ class PluginRegistry {
     /**
      * Registers everything, then settles every consent concurrently (a denied plugin is listed as disabled) and starts each `onStartup`
      * plugin as soon as its own grant settles: a prompt nobody answers holds back only its own plugin. Resolves when every plugin has
-     * settled (and started); product callers do not wait for it.
+     * settled (and started); product callers do not wait for it. Its asks carry the batch hint (GrantAsk.batch): the prompter may show them in one permissions
+     * window. No other caller sets it.
      */
     async startAll() {
         this.discover();
         await Promise.all([...this.entries.values()].map(async (e) => {
-            await this.settleGrant(e);
+            await this.settleGrant(e, true);
             await this.startIfStartup(e);
         }));
     }
@@ -944,8 +946,8 @@ class PluginRegistry {
     } }
     /**
      * Owner rulings Q1 = A1, Q2 = P1 (2026-11-20): whether the registered plugin is the official first-party install of an id on FIRST_PARTY_ALLOWLIST
-     * (firstpartyallow.ts). It counts for `chatlogs` and `chat` (HT-M1) and the `data` condition, never as built-in. The entry's verdict (firstPartyOf),
-     * so every read of one entry answers alike: the start's grant, Revoke and Allow, the dispatcher, the chat rule of every batch and the page's namespaces.
+     * (firstpartyallow.ts). It counts for `chatlogs` and `chat` (HT-M1), the `data` condition and the `firstParty` mark of the service attestation (API 1.32.0), never as built-in. The ids are Intel and Industry. The entry's verdict (firstPartyOf),
+     * so every read of one entry answers alike: the start's grant, Revoke and Allow, the dispatcher, the chat rule of every batch, the page's namespaces and the service attestation.
      */
     firstPartyExempt(id) { return this.entries.get(id)?.firstPartyExempt === true; }
     /**
@@ -1139,7 +1141,7 @@ class PluginRegistry {
     }
     // The A5 wipe waits for every page of the plugin that is still closing (N4).
     // R29: a decision of a version whose files are being replaced, or were (an update), is no longer current: it asks and writes nothing.
-    async grantOf(e) {
+    async grantOf(e, batch = false) {
         const reset = this.deps.resetPlugin;
         const current = () => !this.swaps.has(e.id) && !this.swappedOut.has(e);
         const fresh = e.fresh === true ? { recordDeny: false, fresh: true } : {}; // D20: an install's ask; a Deny writes nothing and keeps it fresh
@@ -1155,7 +1157,7 @@ class PluginRegistry {
                 ...(reset ? { wipe: async (prompted) => { await this.closed(e.id); await during(() => reset(e.id, prompted)); } } : {}),
                 ...(owner ? { narrow: async (keep) => { await this.closed(e.id); await during(() => owner.narrow(e.id, keep, { restart: false })); } } : {}), // E2: no page is up at a start, a prompt or an update
             } : undefined;
-            const g = await (0, grants_1.ensureGrant)(this.deps.grants, this.deps.prompter, e.manifest, this.deps.services.providersFor(e.manifest), hooks, { ...this.askOf(e), current, ...fresh });
+            const g = await (0, grants_1.ensureGrant)(this.deps.grants, this.deps.prompter, e.manifest, this.deps.services.providersFor(e.manifest), hooks, { ...this.askOf(e), current, ...fresh, ...(batch ? { batch: true } : {}) });
             if (g !== null)
                 e.fresh = undefined;
             return g;
@@ -1204,14 +1206,17 @@ class PluginRegistry {
                 sourceIndex = undefined;
             }
         } // review finding 1: the host names the index
-        return { source, ...(builtIn ? { builtIn } : {}), ...fp, ...(sourceIndex ? { sourceIndex } : {}) };
+        // DP5 C1 (plan section 7): the guard grants.ts reads for a bundled plugin, with the providers and `provides` the prompt draws its lines with.
+        const guard = source === 'bundled'
+            ? { preGrantable: (whole) => (0, pregrant_1.preGrantable)(whole, { providers: this.deps.services.providersFor(e.manifest), provides: (e.manifest.contributes.services?.length ?? 0) > 0 }) } : {};
+        return { source, ...(builtIn ? { builtIn } : {}), ...fp, ...(sourceIndex ? { sourceIndex } : {}), ...guard };
     }
-    // A plugin whose consent is denied is listed as disabled and never gets a view.
-    async settleGrant(e) {
+    // A plugin whose consent is denied is listed as disabled and never gets a view. `batch`: the caller's hint (only startAll passes true), never set here.
+    async settleGrant(e, batch = false) {
         if (e.state === 'disabled' && (e.disabledBy === 'user' || isHold(e.disabledBy)))
             return; // never asked (a revoked plugin: no prompt, R28; nor one whose source is not live, DP3)
         const token = e.token;
-        const g = await this.grantOf(e);
+        const g = await this.grantOf(e, batch);
         if (e.token !== token || this.entries.get(e.id) !== e)
             return;
         if (g === null) {

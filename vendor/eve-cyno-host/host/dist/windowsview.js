@@ -35,6 +35,7 @@ var __importStar = (this && this.__importStar) || (function () {
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.pollIntervalMs = exports.canSendOut = exports.characterKey = void 0;
 exports.loadHostKey = loadHostKey;
+exports.sendOutPaths = sendOutPaths;
 exports.toWindowInfo = toWindowInfo;
 exports.pxToDipLinux = pxToDipLinux;
 exports.dipToPxLinux = dipToPxLinux;
@@ -98,8 +99,27 @@ function loadHostKey(file) {
  * `WindowInfo.character` (spec 4.3); other players' names in its events follow this same predicate (spec 4.4).
  * R2 as amended for chat (API 1.5.0): A plugin that can send data out gets chat only when it is built in, only from channels the user picked; other players' names in a line reach it, and it keeps them in its page.
  */
-const canSendOut = (g, providesServices) => g.network.length > 0 || Object.keys(g.services).length > 0 || providesServices || g.flags.ai || g.flags.account;
+const canSendOut = (g, providesServices) => sendOutPaths(g, providesServices).length > 0;
 exports.canSendOut = canSendOut;
+/**
+ * The ways out of `canSendOut`, by name and sorted: the one definition both read. `notAWayOut(iface)` drops a consumed interface from the `services` path
+ * (API 1.33.0: an interface the called provider serves itself is not a way out relative to that provider); by default every consumed interface counts, which
+ * is exactly `canSendOut`, and these five are exactly the 1.33.0 egress paths (egress-attest.ts).
+ */
+function sendOutPaths(g, providesServices, notAWayOut = () => false) {
+    const out = [];
+    if (g.flags.account)
+        out.push('account');
+    if (g.flags.ai)
+        out.push('ai');
+    if (g.network.length > 0)
+        out.push('network');
+    if (providesServices)
+        out.push('provides');
+    if (Object.keys(g.services).some(i => !notAWayOut(i)))
+        out.push('services');
+    return out;
+}
 // R2 (amended). `character` only for a plugin that cannot send data out: no network host, no consumed service, no provided service
 // (the services broker relays data to other plugins, which may have a network), and no `ai` or `account` permission (canSendOut above); `key` for every plugin, `client` windows only;
 // `characterId` only for a vault character the grant allows. `login` and `other` windows carry no name and no key.
