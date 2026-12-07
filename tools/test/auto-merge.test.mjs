@@ -9,7 +9,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { after, describe, test } from 'node:test';
-import { autoMerge } from '../auto-merge.mjs';
+import { DISCLAIMER, autoMerge, hasDisclaimer } from '../auto-merge.mjs';
 import { REVIEWER, envDoc, makeGhStub, stubEnv } from './ghstub.mjs';
 import { cacheArchive, manifest, pluginEntry, pluginZip, run as runTool, sha, version, writeTree } from './trees.mjs';
 
@@ -219,6 +219,38 @@ describe('auto-merge.mjs: allowed', () => {
     assert.equal(v.code, 0, `${v.out}\n${v.err}`);
     assert.equal(v.last, `AUTO-MERGE ALLOWED ${r.H} onto ${r.B} (ENTRIES-ONLY)`);
   });
+  test('AM-allowed-unlist: unlisting a merged first-party version (the one change C8 allows a merged version)', async () => {
+    const base = { entries: [THIRD, fpEntry([VBUMP, V100])], files: vendorFiles(D0) };
+    const r = repo({ base, head: { entries: [THIRD, fpEntry([VBUMP, { ...V100, unlisted: true }])], files: vendorFiles(D0) } });
+    const v = await verdict(r);
+    assert.equal(v.code, 0, `${v.out}\n${v.err}`);
+    assert.equal(v.last, `AUTO-MERGE ALLOWED ${r.H} onto ${r.B} (ENTRIES-ONLY)`);
+  });
+  test('AM-allowed-description: a description, summary and categories edit that keeps the disclaimer, or on an entry that never had it', async () => {
+    const cases = [
+      [`Intel on a map.\n\n${DISCLAIMER}`, `Intel on a bigger map, with alarms.\n\n${DISCLAIMER}`],
+      ['Intel on a map.', 'Intel on a bigger map, with alarms.'],
+    ];
+    for (const [was, now] of cases) {
+      const base = { entries: [THIRD, fpEntry([V100], { description: was })], files: vendorFiles(D0) };
+      const head = { entries: [THIRD, fpEntry([V100], { description: now, summary: 'Intel on a bigger map', categories: ['intel', 'tools'] })], files: vendorFiles(D0) };
+      const r = repo({ base, head });
+      const v = await verdict(r);
+      assert.equal(v.code, 0, `${JSON.stringify(was)}: ${v.out}\n${v.err}`);
+      assert.equal(v.last, `AUTO-MERGE ALLOWED ${r.H} onto ${r.B} (ENTRIES-ONLY)`);
+    }
+  });
+  test('AM-disclaimer-text: the matched disclaimer is POLICY.md\'s, and every real entry that names Fenris Creations holds one', () => {
+    const root = path.join(path.dirname(new URL(import.meta.url).pathname), '..', '..');
+    assert.ok(fs.readFileSync(path.join(root, 'POLICY.md'), 'utf8').includes(DISCLAIMER), 'POLICY.md holds the disclaimer as matched');
+    assert.ok(hasDisclaimer(DISCLAIMER));
+    const dir = path.join(root, 'entries');
+    for (const f of fs.readdirSync(dir).filter((n) => n.endsWith('.json'))) {
+      const d = JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8')).description;
+      if (typeof d === 'string' && d.includes('Fenris Creations')) assert.ok(hasDisclaimer(d), `${f}: its disclaimer is one auto-merge matches`);
+    }
+    assert.ok(!hasDisclaimer('EVE Online and all related materials are the property of Fenris Creations.'), 'one sentence alone is not the disclaimer');
+  });
 });
 
 describe('auto-merge.mjs: refusals (OWNER MERGE, exit 3)', () => {
@@ -331,6 +363,54 @@ describe('auto-merge.mjs: refusals (OWNER MERGE, exit 3)', () => {
     const v = await verdict(r);
     refused(v, /^entry removed dev\.evecyno\.board$/);
     assert.ok(!v.reasons.some((x) => /^third-party entry/.test(x)), v.last);
+  });
+  test('AM-version-removed: a merged version removed (C8, which review mode never runs)', async () => {
+    const base = { entries: [THIRD, fpEntry([VBUMP, V100])], files: vendorFiles(D0) };
+    const r = repo({ base, head: { entries: [THIRD, fpEntry([VBUMP])], files: vendorFiles(D0) } });
+    refused(await verdict(r), /^version rules dev\.evecyno\.board$/);
+  });
+  test('AM-version-edited: a merged version whose sha256 or url changed (C8)', async () => {
+    for (const over of [{ sha256: sha(ABUMP) }, { url: 'https://127.0.0.1/releases/other.zip' }]) {
+      const r = repo({ base: FP_BASE, head: { entries: [THIRD, fpEntry([{ ...V100, ...over }])], files: vendorFiles(D0) } });
+      refused(await verdict(r), /^version rules dev\.evecyno\.board$/);
+    }
+  });
+  test('AM-source: a source added, changed or dropped', async () => {
+    for (const [was, now] of [[null, 'https://github.com/eve-cyno/board'], ['https://github.com/eve-cyno/board', 'https://github.com/eve-cyno/other'],
+      ['https://github.com/eve-cyno/board', null]]) {
+      const r = repo({ base: { entries: [THIRD, fpEntry([V100], { source: was })], files: vendorFiles(D0) }, head: { entries: [THIRD, fpEntry([V100], { source: now })], files: vendorFiles(D0) } });
+      refused(await verdict(r), /^source changed dev\.evecyno\.board$/);
+    }
+  });
+  const PROV = { repo: 'eve-cyno/board', workflow: '.github/workflows/release.yml' };
+  const provCase = async (was, now) => {
+    const b = fpEntry([V100], was ? { provenance: was } : {});
+    const h = fpEntry([V100], now ? { provenance: now } : {});
+    const r = repo({ base: { entries: [THIRD, b], files: vendorFiles(D0) }, head: { entries: [THIRD, h], files: vendorFiles(D0) } });
+    refused(await verdict(r), /^provenance changed dev\.evecyno\.board$/);
+  };
+  test('AM-provenance-repo: provenance.repo changed', () => provCase(PROV, { ...PROV, repo: 'eve-cyno/other' }));
+  test('AM-provenance-workflow: provenance.workflow changed, added or dropped', async () => {
+    await provCase(PROV, { ...PROV, workflow: '.github/workflows/other.yml' });
+    await provCase({ repo: PROV.repo }, PROV);
+    await provCase(PROV, { repo: PROV.repo });
+  });
+  test('AM-provenance-added: a provenance added', () => provCase(null, PROV));
+  test('AM-provenance-dropped: a provenance dropped', () => provCase(PROV, null));
+  test('AM-disclaimer-dropped: a first-party description that loses the disclaimer its base had', async () => {
+    const variant = 'EVE Online and its data are the property of Fenris Creations. Not affiliated with Fenris Creations.';
+    for (const d of [DISCLAIMER, variant]) {
+      const base = { entries: [THIRD, fpEntry([V100], { description: `Intel on a map.\n\n${d}` })], files: vendorFiles(D0) };
+      const r = repo({ base, head: { entries: [THIRD, fpEntry([V100], { description: 'Intel on a map.' })], files: vendorFiles(D0) } });
+      refused(await verdict(r), /^disclaimer dropped dev\.evecyno\.board$/);
+    }
+    // a weakened sentence that keeps one phrase of the variant is still a drop
+    const base = { entries: [THIRD, fpEntry([V100], { description: `x\n\n${DISCLAIMER}` })], files: vendorFiles(D0) };
+    const r = repo({ base, head: { entries: [THIRD, fpEntry([V100], { description: 'x\n\nEVE Online and all related materials are the property of Fenris Creations.' })], files: vendorFiles(D0) } });
+    refused(await verdict(r), /^disclaimer dropped dev\.evecyno\.board$/);
+    // the POLICY.md text on the base, only the shorter wording on the head: the base's own text is gone
+    const r2 = repo({ base, head: { entries: [THIRD, fpEntry([V100], { description: `x\n\n${variant}` })], files: vendorFiles(D0) } });
+    refused(await verdict(r2), /^disclaimer dropped dev\.evecyno\.board$/);
   });
   test('AM-identity-change: a changed name, author, type, provenance repository or maintainers (the real review: class identity)', async () => {
     const prov = { provenance: { repo: 'eve-cyno/board', workflow: '.github/workflows/release.yml' } };

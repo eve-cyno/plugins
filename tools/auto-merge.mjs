@@ -17,13 +17,17 @@
 //   3. the scope (merge-scope --merge-base --vendor): ENTRIES-ONLY, or VENDOR-ONLY on <B> itself, with no desktop downgrade and a
 //      passing vendor-host --check of <H>'s tree;
 //   4. no entry is removed; every changed entry is first-party at <H> and at the merge base (when it is there), and the same at <B>
-//      as at the merge base; revoked.json is unchanged;
+//      as at the merge base; revoked.json is unchanged; and for every changed entry at both <H> and the merge base: the version rules
+//      pass (entries.mjs checkVersionRules, C8: no merged version removed or edited; unlisting one is allowed), `source` and
+//      `provenance` (repo, workflow, added or dropped) are unchanged, and a first-party description keeps the Fenris Creations
+//      disclaimer its base had (DISCLAIMER). Description, summary and categories edits otherwise pass;
 //   5. the `checks` job of the pull request's newest check run succeeded on <B> (tools/lib/prrun.mjs);
 //   6. the review classes, recomputed with this worktree's check.mjs review on the trees of <B> and <H>: only new, first-party,
 //      maintenance (vendor-only) and wasm (with --wasm-comments and a matching comment for each flagged version). The review runs
 //      without --author: with it, every change to a first-party entry (which lists no maintainers, C3) is class identity (C14). Its
 //      maintainer check is held here instead: the author is the project account (1), every changed entry is first-party on both
-//      sides (4), and a removal, which only that check flags, is a reason of its own (4). A change to the name, author, type,
+//      sides (4), and a removal, which review mode flags only under --author (the CI checks job refuses it too, C8), is a reason of
+//      its own (4). Review mode never runs C8, so the version rules are held in 4 as well. A change to the name, author, type,
 //      provenance repository or maintainers is still class identity (diff.mjs identityChanged);
 //   7. the reviewer's login and id are written nowhere in <H> (check-envs.mjs identityHits).
 // Verdicts (the last line): AUTO-MERGE ALLOWED <H> onto <B> (ENTRIES-ONLY|VENDOR-ONLY), exit 0; OWNER MERGE <reason>; <reason>...,
@@ -38,6 +42,8 @@ import { parseArgs } from 'node:util';
 import { identityHits } from './check-envs.mjs';
 import { mergeScope, shown } from './merge-scope.mjs';
 import { writeCommitTree } from './lib/basetree.mjs';
+import { sameEntry } from './lib/diff.mjs';
+import { checkVersionRules } from './lib/entries.mjs';
 import { REPO, HOST, getJson, oneLine, printableLine, runGh } from './lib/github.mjs';
 import { gitArgs, gitEnv } from './lib/gitsafe.mjs';
 import { prRun } from './lib/prrun.mjs';
@@ -55,6 +61,20 @@ const CHILD_TIMEOUT_MS = 30 * 60_000;
 const MAX_BUFFER = 64 * 1024 * 1024;
 const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const isId = (v) => Number.isSafeInteger(v) && v > 0;
+
+/**
+ * The Fenris Creations disclaimer as POLICY.md "Disclaimer" writes it, the text the real first-party entries end their description
+ * with. hasDisclaimer also takes the shorter wording of entries/dev.evecyno.intel.json ("EVE Online and its data are the property of
+ * Fenris Creations. Not affiliated with Fenris Creations."): a description holds the disclaimer when it holds this exact text, or both
+ * of its phrases "property of Fenris Creations" and "not affiliated with Fenris Creations" (that one in any letter case). A base
+ * description with the exact text keeps the exact text.
+ */
+export const DISCLAIMER = 'EVE Online and all related materials are the property of Fenris Creations. EVE-Cyno is not affiliated with Fenris Creations.';
+export const hasDisclaimer = (d) => typeof d === 'string'
+  && (d.includes(DISCLAIMER) || (/property of Fenris Creations/.test(d) && /not affiliated with Fenris Creations/i.test(d)));
+/** The head description `now` lost the disclaimer of the base description `was`: the exact POLICY.md text, or any wording of it. */
+const disclaimerDropped = (was, now) => (hasDisclaimer(was) && !hasDisclaimer(now))
+  || (typeof was === 'string' && was.includes(DISCLAIMER) && !(typeof now === 'string' && now.includes(DISCLAIMER)));
 
 class Stop extends Error {}
 
@@ -256,22 +276,34 @@ export async function autoMerge(argv, { env = process.env, out = (l) => console.
 
     // 4. First party: every changed entry, at <H> and at the merge base; and main has not changed it since the merge base, so the
     //    merge takes <H>'s entry as checked here. A removal is never merged without the owner: check.mjs review flags it only under
-    //    --author (C14), which step 6 does not pass.
+    //    --author (C14), which step 6 does not pass; the CI checks job refuses it too (C8, a merged version removed). Review mode
+    //    never runs C8, so the version rules run here on every entry that is at both; and a change to `source` or `provenance` (the
+    //    entry schema holds both at its top level only; wasm-check rebuilds from that source) or a dropped disclaimer goes to the owner.
     for (const f of changed) {
       if (f === 'revoked.json') { reason('revocation'); continue; }
       const m = /^entries\/(.+)\.json$/.exec(f);
       if (!m || m[1].includes('/')) continue;
-      const fp = (rev) => {
+      const read = (rev) => {
         const t = blobAt(repoDir, rev, f, env);
         if (t === null) return null;
         const j = parseJson(t);
-        return Boolean(j && isObj(j.value) && j.value.firstParty === true);
+        return { entry: j && isObj(j.value) ? j.value : null };
       };
-      const atH = fp(H);
-      const atMB = fp(MB);
-      if (atH === null && atMB !== null) reason(`entry removed ${shown(m[1])}`);
-      else if (atH !== true || atMB === false) reason(`third-party entry ${shown(m[1])}`);
-      if (MB !== B && blobIdAt(repoDir, B, f, env) !== blobIdAt(repoDir, MB, f, env)) reason(`entry changed on the base since the branch point ${shown(m[1])}`);
+      const h = read(H);
+      const b = read(MB);
+      const atH = h === null ? null : h.entry?.firstParty === true;
+      const atMB = b === null ? null : b.entry?.firstParty === true;
+      const id = shown(m[1]);
+      if (atH === null && atMB !== null) reason(`entry removed ${id}`);
+      else if (atH !== true || atMB === false) reason(`third-party entry ${id}`);
+      if (MB !== B && blobIdAt(repoDir, B, f, env) !== blobIdAt(repoDir, MB, f, env)) reason(`entry changed on the base since the branch point ${id}`);
+      if (h === null || b === null) continue;
+      const he = h.entry ?? {};
+      const be = b.entry ?? {};
+      if (h.entry === null || b.entry === null || checkVersionRules(he, be).length > 0) reason(`version rules ${id}`);
+      if (!sameEntry(he.source, be.source)) reason(`source changed ${id}`);
+      if (!sameEntry(he.provenance, be.provenance)) reason(`provenance changed ${id}`);
+      if (atH === true && disclaimerDropped(be.description, he.description)) reason(`disclaimer dropped ${id}`);
     }
 
     // 5. The checks job on <B>.
