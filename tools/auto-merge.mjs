@@ -11,8 +11,10 @@
 //   project account's newest WASM-CHECK verdict comment for each flagged version is PASS with its archive SHA-256. --archive-cache and --mirror-url go
 //   to check.mjs review unchanged.
 // Run it from the trusted worktree: before any request it checks that the checkout this file belongs to is clean (approved-base.mjs
-// trustedHead, as approved-base and verify-run do) and prints TRUSTED HEAD <T>; a dirty or non-trusted copy is an ERROR, since step 6
-// runs the check.mjs beside this file.
+// trustedHead, as approved-base and verify-run do) and prints TRUSTED HEAD <T>; then that this checkout is not <checkout> itself and
+// that <T> is an ancestor of main <B> in <checkout> (git merge-base --is-ancestor, as verify-run checks <T> against a run's commit).
+// A dirty copy, or a clean one at a commit not on main (a pull request's head), is an ERROR, since step 6 runs the check.mjs beside
+// this file. A rewritten auto-merge.mjs can print anything, so the coordinator still compares TRUSTED HEAD with the trusted HEAD.
 // The checks, in order; an error ends the run, every other failure is a reason and the run goes on:
 //   1. the pull request is open, into main, at head <H>, from eve-cyno/plugins, and its author is the required reviewer of the
 //      environment `index` (login and id, compared in memory);
@@ -223,6 +225,24 @@ export async function autoMerge(argv, {
     const t = trustedHead(trustedDir, env);
     if (t.why) stop(`trusted worktree ${shown(trustedDir)} ${oneLine(t.why)}`);
     say(`TRUSTED HEAD ${t.head}`);
+    // A clean checkout is not yet the trusted worktree: a checkout of the pull request at <H> is clean too, and its check.mjs could
+    // say anything. So, still before any request and before any code of this checkout runs on the pull request, the checkout must
+    // not be --repo-dir itself, and <T> must be on main of --repo-dir (verify-run moves the trusted worktree only to a verified
+    // <B>, so its HEAD is always on main). What this cannot catch: an auto-merge.mjs rewritten by the pull request prints whatever it
+    // likes, these lines included. The real guard is that the coordinator runs the trusted worktree's path
+    // (node ../eve-cyno-plugins-trusted/tools/auto-merge.mjs) and compares the TRUSTED HEAD line with that worktree's HEAD.
+    const real = (d) => { try { return fs.realpathSync(d); } catch { return path.resolve(d); } };
+    const tReal = real(trustedDir);
+    const rReal = real(repoDir);
+    if (rReal === tReal || rReal.startsWith(tReal + path.sep)) {
+      stop(`--repo-dir ${shown(repoDir)} is the trusted worktree itself; pass the checkout the pull request is fetched into`);
+    }
+    const B0 = commitOf(repoDir, 'refs/heads/main', env);
+    if (!B0) stop(`${shown(repoDir)} has no branch main`);
+    if (commitOf(repoDir, t.head, env) !== t.head) stop(`the trusted HEAD ${t.head} is not a commit of ${shown(repoDir)}`);
+    const anc = git(repoDir, ['merge-base', '--is-ancestor', '--end-of-options', t.head, B0], env);
+    if (anc.code === 1) stop(`the trusted HEAD ${t.head} is not an ancestor of main ${B0} in ${shown(repoDir)}`);
+    if (anc.code !== 0) stop(`git merge-base --is-ancestor in ${shown(repoDir)} failed (exit ${anc.code})`);
     tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'auto-merge-'));
     // 1. The pull request. The reviewer first, so every later line can be masked.
     const r = await readReviewer('index', { env });
@@ -246,7 +266,7 @@ export async function autoMerge(argv, {
     // 2. The checkout, as RUNBOOK 1.3 and 1.4 leave it; nothing is fetched.
     if (commitOf(repoDir, H, env) !== H) stop(`${H} is not a commit of ${shown(repoDir)} (fetch the pull request head first)`);
     const B = commitOf(repoDir, 'refs/heads/main', env);
-    if (!B) stop(`${shown(repoDir)} has no branch main`);
+    if (B !== B0) stop(`main of ${shown(repoDir)} moved during the run`);
     if (commitOf(repoDir, 'refs/remotes/origin/main', env) !== B) reason('main is not origin/main');
     if (commitOf(repoDir, 'FETCH_HEAD', env) !== H) reason(`FETCH_HEAD is not ${H}`);
     say(`base ${B}, head ${H}`);

@@ -89,11 +89,15 @@ const BASE = { entries: [THIRD], files: vendorFiles(D0) };
 /**
  * A repository with main <B> = `base`, the pull request branch <H> = `head` on top of it, origin/main at main and FETCH_HEAD at <H>.
  * `later`: a tree committed on main after <H> branched (main and origin/main move to it). `fetch`: FETCH_HEAD names this instead.
- * `origin`: origin/main is set to this instead of main.
+ * `origin`: origin/main is set to this instead of main. `trusted`: the trusted worktree whose HEAD <T> is the first commit of main,
+ * so <T> is an ancestor of <B> as the tool requires.
  */
-function repo({ base = BASE, head, later = null, fetch = null, origin = null }) {
+function repo({ base = BASE, head, later = null, fetch = null, origin = null, trusted = TRUSTED.dir }) {
   const dir = tempDir('repo');
   git(dir, 'init', '-q', '-b', 'main');
+  git(dir, 'fetch', '-q', '--no-write-fetch-head', trusted, '+HEAD:refs/trusted/head');
+  git(dir, 'reset', '-q', '--hard', 'refs/trusted/head');
+  git(dir, 'update-ref', '-d', 'refs/trusted/head');
   let B = commitTree(dir, base, 'B');
   git(dir, 'checkout', '-q', '-b', 'pr');
   const H = commitTree(dir, head, 'H');
@@ -612,6 +616,44 @@ describe('auto-merge.mjs: errors and the command line', () => {
       assert.equal(v.calls.length, 0, 'no request before the trusted worktree is checked');
     }
   });
+  test('AM-error-not-on-main: a clean trusted worktree whose HEAD is not on main is an error before any request', async () => {
+    const r = repo({ head: NEW_FP });
+    // The pull request checked out clean at <H>: a commit of the checkout, not an ancestor of main.
+    const prWt = path.join(tempDir('prwt'), 'wt');
+    git(r.dir, 'worktree', 'add', '-q', '--detach', prWt, r.H);
+    // A clean checkout whose HEAD the checkout does not hold at all.
+    const other = trustedRepo();
+    for (const [dir, head, why] of [[prWt, r.H, new RegExp(`^ERROR: the trusted HEAD ${r.H} is not an ancestor of main ${r.B} in `)],
+      [other.dir, other.head, new RegExp(`^ERROR: the trusted HEAD ${other.head} is not a commit of `)]]) {
+      const v = await verdict(r, { trustedDir: dir });
+      assert.equal(v.code, 1, `${dir}: ${v.out}`);
+      assert.deepEqual(v.out.split('\n').slice(0, -1), [`TRUSTED HEAD ${head}`], 'nothing between TRUSTED HEAD and the error');
+      assert.match(v.last, why);
+      assert.equal(v.calls.length, 0, 'no request before the ancestry check');
+    }
+  });
+  test('AM-error-ancestry-git: a git failure in the ancestry check is an error, never a pass', async () => {
+    const r = repo({ head: NEW_FP, later: { ...BASE, files: { ...vendorFiles(D0), 'README.md': 'later\n' } } });
+    // The commit between <T> and main is gone: <T> and main still resolve, the walk from main to <T> fails.
+    const mid = git(r.dir, 'rev-parse', `${r.B}^`);
+    fs.rmSync(path.join(r.dir, '.git', 'objects', mid.slice(0, 2), mid.slice(2)));
+    const v = await verdict(r);
+    assert.equal(v.code, 1, v.out);
+    assert.match(v.last, /^ERROR: git merge-base --is-ancestor in .* failed \(exit [0-9-]+\)$/);
+    assert.equal(v.calls.length, 0, 'no request before the ancestry check');
+  });
+  test('AM-error-same-checkout: --repo-dir is the trusted worktree itself (by any path) is an error before any request', async () => {
+    const r = repo({ head: NEW_FP });
+    const link = path.join(tempDir('link'), 'repo');
+    fs.symlinkSync(r.dir, link);
+    for (const dir of [r.dir, link, path.join(r.dir, 'entries')]) {
+      const v = await verdict({ ...r, dir }, { trustedDir: r.dir });
+      assert.equal(v.code, 1, `${dir}: ${v.out}`);
+      assert.deepEqual(v.out.split('\n').slice(0, -1), [`TRUSTED HEAD ${r.B}`], 'nothing between TRUSTED HEAD and the error');
+      assert.match(v.last, /^ERROR: --repo-dir .* is the trusted worktree itself/);
+      assert.equal(v.calls.length, 0, 'no request before the checkout check');
+    }
+  });
   test('AM-error-reviewer: the environment cannot be read', async () => {
     const r = repo({ head: NEW_FP });
     const v = await verdict(r, { drop: ['environments/index'] });
@@ -687,9 +729,9 @@ describe('auto-merge.mjs: errors and the command line', () => {
     assert.equal(short.code, 2, short.stderr);
   });
   test('AM-cli-owner: run as a command from a trusted worktree, a refusal prints TRUSTED HEAD, then OWNER MERGE, and exits 3', async () => {
-    const r = repo({ head: { ...NEW_FP, files: { ...vendorFiles(D0), 'tools/x.mjs': 'export {};\n' } } });
-    const { env } = stubEnv(BIN, routes(r), temps);
     const t = toolRepo();
+    const r = repo({ head: { ...NEW_FP, files: { ...vendorFiles(D0), 'tools/x.mjs': 'export {};\n' } }, trusted: t.dir });
+    const { env } = stubEnv(BIN, routes(r), temps);
     const argv = [t.tool, '--pr', String(PR), '--repo-dir', r.dir, '--head', r.H, '--archive-cache', CACHE, '--mirror-url', 'none'];
     const c = spawnSync(process.execPath, argv, { encoding: 'utf8', env });
     SEEN.push(c.stdout, c.stderr);
@@ -703,6 +745,20 @@ describe('auto-merge.mjs: errors and the command line', () => {
     SEEN.push(d.stdout, d.stderr);
     assert.equal(d.status, 1, d.stdout + d.stderr);
     assert.match(d.stdout.trim(), /^ERROR: trusted worktree .* is not clean/);
+    // The same copy, clean again at a commit of its own that the checkout holds but main does not: a tool checkout at a pull
+    // request's head. Its check.mjs never runs (it would write a marker file).
+    const mark = path.join(tempDir('mark'), 'ran');
+    fs.appendFileSync(path.join(t.dir, 'tools', 'check.mjs'), `(await import('node:fs')).writeFileSync(${JSON.stringify(mark)}, 'x');\n`);
+    git(t.dir, 'commit', '-q', '-am', 'not on main');
+    const t2 = git(t.dir, 'rev-parse', 'HEAD');
+    git(r.dir, 'fetch', '-q', '--no-write-fetch-head', t.dir, `+${t2}:refs/pr/tools`);
+    const e = spawnSync(process.execPath, argv, { encoding: 'utf8', env });
+    SEEN.push(e.stdout, e.stderr);
+    assert.equal(e.status, 1, e.stdout + e.stderr);
+    const el = e.stdout.trim().split('\n');
+    assert.equal(el[0], `TRUSTED HEAD ${t2}`);
+    assert.match(el.at(-1), new RegExp(`^ERROR: the trusted HEAD ${t2} is not an ancestor of main ${r.B} in `));
+    assert.ok(!fs.existsSync(mark), 'the untrusted check.mjs did not run');
   });
   test('AM-no-identity-printed: no output of any case holds the reviewer\'s login or id', () => {
     assert.ok(SEEN.length > 40, `the cases above ran (${SEEN.length} outputs)`);

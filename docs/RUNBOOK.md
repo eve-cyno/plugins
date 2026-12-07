@@ -691,7 +691,11 @@ eve-cyno/plugins --ref main -f target=test`, and the owner approves `mirror`. Th
 
       (`--desktop-dir` for a `vendor/` change, the vendor check; `--wasm-comments` when a version sets `wasm: true` and its
       `WASM-CHECK` comment is posted, "First-party WebAssembly" below; `--archive-cache <dir>` and `--mirror-url <prefix>|none` go
-      to `check.mjs review` unchanged). It never merges, pushes, fetches or comments. It allows a merge only when all of these
+      to `check.mjs review` unchanged). Its first output line is `TRUSTED HEAD <T>`, and `<T>` must be the trusted worktree's
+      HEAD: the coordinator compares it with `git -C ../eve-cyno-plugins-trusted rev-parse HEAD` (all 40 hex digits) and, when they
+      differ, treats the run as an `ERROR` whatever its last line says. The tool itself refuses (`ERROR`) a `--repo-dir` that is
+      its own checkout and a `<T>` that is not an ancestor of `main` in `<checkout>`, but a copy the pull request rewrote can print
+      anything, so this comparison is the guard. It never merges, pushes, fetches or comments. It allows a merge only when all of these
       hold: the pull request is open, into `main`, at head `<H>`, from `eve-cyno/plugins`, and its author is the required reviewer
       of environment `index` (the project account, compared in memory, never printed); `FETCH_HEAD` is `<H>` and `main` is
       `origin/main` (`<B>`); the scope is `ENTRIES-ONLY`, or `VENDOR-ONLY` on `<B>` itself with no desktop downgrade and a passing
@@ -784,12 +788,21 @@ keeps the owner's reading of step 4a.
    node ../eve-cyno-plugins-trusted/tools/wasm-check.mjs --archive <zip> --built <dir> --entry <entries/id.json> --version <v> [--out <file.md>]
    ```
 
-   The last line is `WASM-CHECK PASS <id>@<version> sha256 <sha>` (exit 0) or `WASM-CHECK FAIL <id>@<version>: <reasons>` (exit 1).
-   An entry that is not first-party ends with `NOT FIRST PARTY: the owner reads R2 and R3` (exit 1): step 4a's reading, as written.
-3. It posts the output with `gh pr comment <n> --repo eve-cyno/plugins --body-file <file.md>` (whether the agents' token may comment
-   is UNVERIFIED, "Measurements"), then runs step 4b with `--wasm-comments`. `tools/auto-merge.mjs` reads, per flagged version, the
-   newest `WASM-CHECK` verdict comment of the project account, and passes the class only when that comment is the `PASS` line with
-   the version's archive SHA-256. A `FAIL` sends the pull request to the owner (`OWNER MERGE`), who reads R2 and R3 as in step 4a.
+   The last line is the verdict, labelled with `<id>@<version>` (`<id>` is the entry's own, or the entry
+   file's name without `.json` when the entry names no valid id):
+   - `WASM-CHECK PASS <id>@<version> sha256 <sha>` (exit 0);
+   - `WASM-CHECK FAIL <id>@<version>: <reasons>` (exit 1);
+   - `NOT FIRST PARTY <id>@<version>: the owner reads R2 and R3` (exit 1): step 4a's reading, as written;
+   - `ERROR: <id>@<version>: the --out file could not be written` or `ERROR: <id>@<version>: wasm-check failed` (exit 1).
+
+   With `--out`, only the verdict line goes to stdout; the file holds the whole markdown.
+3. It posts the output only as a file, with `gh pr comment <n> --repo eve-cyno/plugins --body-file <out>` (`<out>`: the `--out`
+   file; whether the agents' token may comment is UNVERIFIED, "Measurements"), then runs step 4b with `--wasm-comments`. Only the
+   last non-empty line of a comment counts. `tools/auto-merge.mjs` reads, per flagged version, the newest verdict line of the
+   project account's comments that names that `<id>@<version>` (`WASM-CHECK PASS`, `WASM-CHECK FAIL`, `NOT FIRST PARTY` or
+   `ERROR:`), and passes the class only when it is the `PASS` line with the version's archive SHA-256: a newer non-`PASS` verdict
+   withdraws an older `PASS`. Any other verdict sends the pull request to the owner (`OWNER MERGE`), who reads R2 and R3 as in
+   step 4a.
 
 What it does not prove (the tool's header has the full list): that `--built` came from the named source; the coordinator's own
 build is the only provenance. R3 is a text heuristic that guards our own code against mistakes, not against an obfuscating or
@@ -873,7 +886,7 @@ success is a 404 whatever `cf-cache-status` says) are in the infrastructure runb
 | `upload`, `swapped in R2` | an archive or catalog in the mirror has other bytes than the catalog names | a security event before any repair: the owner finds the writer (R2 audit) before anything else and deletes the object; a normal run then re-uploads it create-only |
 | `upload`, a 412 | someone changed the live index during the run | stop; find out who wrote it (R2 audit, other runs) before anything else; then dispatch a new run |
 | `upload`, other | see the R1 outcome in the job log and summary | below |
-| `verify` | the live index does not read back as published | **never re-run**: the coordinator re-checks it locally with `node ../eve-cyno-plugins-trusted/tools/publish/verify-live.mjs --target <target> --in <new folder>` (paced to 50 requests per 10 s (the zone blocks above 100); for `--target test` the folder must hold the run's `test.pub`, from its test-key artifact); a confirmed failure goes to recovery R2 |
+| `verify` | the live index does not read back as published | **never re-run**: the coordinator re-checks it locally with `node ../eve-cyno-plugins-trusted/tools/publish/verify-live.mjs --target <target> --in <new folder>` (paced to 50 requests per 10 s (the zone blocks above 100); for `--target test` the folder must hold the run's `test.pub`, from its test-key artifact); a confirmed failure goes to recovery R2. A `FAIL unreadable` (the live index could not be read at all, so the read says nothing about it) is not a confirmed failure: the coordinator re-checks later, and it never goes to recovery R2 on its own |
 
 **Recovery R1** (inside `upload`). After a failed or unanswered PUT the job reads the live objects again and ends with a final re-read
 and a verification of the pair. Its outcomes:
