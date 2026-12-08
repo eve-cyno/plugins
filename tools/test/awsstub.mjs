@@ -12,7 +12,8 @@
 // serveBucket() serves the same file over http://127.0.0.1 as the custom domain serves the bucket: each object with its stored
 // Cache-Control, Content-Type and ETag, 404 for a missing key. The bucket file's `edge` stands for what the edge serves instead of the
 // bucket (a cache behind or ahead of it, an answer of its own): { key: object (served in place of the bucket's) | null (404) |
-// { status } (that status, no body) }; the stub aws never reads it.
+// { status, location? } (that status, no body, with a Location header when `location` is given: a redirect) }; the stub aws never
+// reads it.
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -133,7 +134,11 @@ export function serveBucket(bucketFile) {
       const f = bucketFile();
       const st = f && fs.existsSync(f) ? JSON.parse(fs.readFileSync(f, 'utf8')) : null;
       const e = st?.edge && Object.hasOwn(st.edge, key) ? st.edge[key] : undefined;
-      if (e && typeof e.status === 'number') { res.writeHead(e.status, { 'Content-Type': 'text/plain' }); res.end(); return; }
+      if (e && typeof e.status === 'number') {
+        res.writeHead(e.status, { 'Content-Type': 'text/plain', ...(typeof e.location === 'string' ? { Location: e.location } : {}) });
+        res.end();
+        return;
+      }
       const o = e === undefined ? st?.objects[key] : e;
       if (!o) { res.writeHead(404, { 'Content-Type': 'text/plain' }); res.end('not found'); return; }
       const b = Buffer.from(o.b64, 'base64');

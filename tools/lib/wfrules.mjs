@@ -1,4 +1,4 @@
-// tools/lib/wfrules.mjs: the static rules C-WF1 to C-WF12 over .github/workflows (plan task 1.8, sections 3.4, 4.2, 4.3, 6.4 and 8).
+// tools/lib/wfrules.mjs: the static rules C-WF1 to C-WF13 over .github/workflows (plan task 1.8, sections 3.4, 4.2, 4.3, 6.4 and 8).
 // Each rule takes the loaded workflows and returns its problems, one line each; an empty list is a pass. The workflows are read with
 // the strict subset reader of yamlsub.mjs, so a file this code cannot read the way GitHub does fails every rule. The rules read the
 // files only; they run nothing.
@@ -48,7 +48,7 @@ const VAR_ENV = Object.freeze({ R2_ACCOUNT_ID: 'mirror', R2_BUCKET: 'mirror' });
 const VALUE_CONTEXTS = Object.freeze([['secrets', SECRET_ENV, 'secret'], ['vars', VAR_ENV, 'variable']]
   .map(([ctx, table, kind]) => Object.freeze({ ctx, table, kind, re: new RegExp(`\\b${ctx}\\b(?:\\.([A-Za-z_][A-Za-z0-9_]*))?`, 'gi') })));
 const JOB_ENV = Object.freeze({ 'publish.yml': { sign: 'index', upload: 'mirror' }, 'resign.yml': { sign: 'index', upload: 'mirror' } });
-const ACTIONS_READ = Object.freeze({ 'publish.yml': ['build', 'upload'] });
+const ACTIONS_READ = Object.freeze({ 'publish.yml': ['build', 'upload'], 'resign.yml': ['upload'] });
 const ARTIFACT_DAYS = Object.freeze({ head: '90', signature: '90', catalog: '90', 'archives.json': '35', 'test-key': '35' });
 const SIGN_NEEDS = Object.freeze({ 'publish.yml': 'build', 'resign.yml': 'head' });
 const SIGN_KEYS = ['env', 'environment', 'if', 'needs', 'permissions', 'runs-on', 'steps', 'timeout-minutes'];
@@ -56,7 +56,11 @@ const NO_CODE_RE = /\b(npm|npx|node|aws|corepack|yarn|pnpm)\b/;
 const PIN_RE = /^[A-Za-z0-9-]+\/[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_./-]+)?@[0-9a-f]{40}$/;
 /** A `uses:` line as C-WF2 wants it written: the action, its 40-hex commit and the release tag as a trailing comment. */
 const USES_LINE_RE = /^ *(?:- +)?uses: +([A-Za-z0-9-]+\/[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_./-]+)?)@([0-9a-f]{40}) +# (v[0-9]+\.[0-9]+\.[0-9]+)$/;
-export const UPLOAD_IF = "!cancelled() && needs.build.result == 'success' && ((inputs.target == 'production' && needs.sign.result == 'success') || (inputs.target == 'test' && needs.sign-test.result == 'success'))";
+/**
+ * publish.yml upload's if (C-WF8): build succeeded. Upload no longer needs sign or sign-test, so the approvals of index and mirror are
+ * asked at the same time; its wait step (C-WF13) fails the job unless the run's sign job (sign-test for target test) succeeded.
+ */
+export const UPLOAD_IF = "!cancelled() && needs.build.result == 'success'";
 /** publish.yml verify's if (C-WF12): upload ran and succeeded, whichever of sign and sign-test was skipped. */
 export const VERIFY_IF = "!cancelled() && needs.upload.result == 'success'";
 /** The only runner a job may name (C-WF5): GitHub's hosted Ubuntu 24.04, never a self-hosted machine or a label list. */
@@ -87,11 +91,124 @@ const PIN_HOW = 'a changed sign job needs its new pin in SIGN_STEPS, tools/lib/w
  */
 const RUN_GATES = Object.freeze({ 'resign.yml': ['head'] });
 /**
- * C-WF12: the only job whose if, written exactly as PINNED_IFS pins it, is taken whole instead of term by term: publish.yml upload,
- * whose pin needs sign or sign-test by target inside an ||, never both as top-level terms. Every other pinned if after a job that
- * can be skipped is read term by term like any if.
+ * C-WF13: the wait step of each upload job, right after Set up Node (before npm ci and every download): it reads the run's jobs and
+ * fails the job unless the run's sign job (sign-test for publish.yml target test) succeeded (tools/publish/wait-sign.mjs, which
+ * imports node built-ins and tools/lib/github.mjs only). resign.yml waits 30 minutes, inside its 60-minute upload; publish.yml waits
+ * wait-sign's default 45, inside its 120.
  */
-const WHOLE_IFS = Object.freeze({ 'publish.yml': Object.freeze(['upload']) });
+export const WAIT_STEP_NAME = 'Wait for the signature';
+export const WAIT_RUN = Object.freeze({
+  'publish.yml': 'node tools/publish/wait-sign.mjs --run-id "$GITHUB_RUN_ID" --target "$TARGET"',
+  'resign.yml': 'node tools/publish/wait-sign.mjs --run-id "$GITHUB_RUN_ID" --target "$TARGET" --timeout-min 30',
+});
+const WAIT_ENV = Object.freeze({ GH_TOKEN: '${{ github.token }}' });
+/** C-WF13: the target each upload job, and so its wait step, names: publish.yml's input, resign.yml production only. */
+const UPLOAD_TARGET = Object.freeze({ 'publish.yml': '${{ inputs.target }}', 'resign.yml': 'production' });
+/**
+ * C-WF13: upload's whole env, key for key: anything more (BASH_ENV, NODE_OPTIONS, ...) could make the wait step exit 0 without
+ * reading a job.
+ */
+const UPLOAD_ENV = Object.freeze({
+  'publish.yml': Object.freeze({ TARGET: '${{ inputs.target }}', REPAIR: '${{ inputs.repair }}', HEAD_SHA256: '${{ needs.build.outputs.head_sha256 }}' }),
+  'resign.yml': Object.freeze({ TARGET: 'production', HEAD_SHA256: '${{ needs.head.outputs.head_sha256 }}' }),
+});
+/** C-WF13: the only workflow-level keys of publish.yml and resign.yml (no env, defaults or any other spelling of them). */
+const SIGNING_TOP_KEYS = Object.freeze(['concurrency', 'jobs', 'name', 'on', 'permissions', 'run-name']);
+/** C-WF13: the only keys of the upload job (no defaults, shell, working-directory, continue-on-error or other spellings). */
+const UPLOAD_JOB_KEYS = Object.freeze(['env', 'environment', 'if', 'needs', 'permissions', 'runs-on', 'steps', 'timeout-minutes']);
+/** C-WF13: the step keys GitHub knows, written as GitHub reads them; any other key in an upload step is refused (`If:`, ...). */
+const STEP_KEYS = Object.freeze(['continue-on-error', 'env', 'id', 'if', 'name', 'run', 'shell', 'timeout-minutes', 'uses', 'with', 'working-directory']);
+/**
+ * C-WF13: every action upload may use, as its whole `uses` string (owner/repo exactly as written, `@`, the full commit sha).
+ * C-WF2 checks only that a pin has the form sha plus `# vX.Y.Z` and that one action has one pin across the files; it holds no
+ * sha. These strings are the only place a sha of upload's actions is held, so a changed pin is read here with the change.
+ * Every action of a job runs before the job's first step (a JS action's pre: hook, a Dockerfile action's image build, a docker
+ * action's pre-entrypoint), so an action anywhere in upload, after the wait too, runs before the wait has read sign.
+ */
+const UPLOAD_CHECKOUT_USES = 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1';
+const UPLOAD_NODE_USES = 'actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1';
+const UPLOAD_ACTIONS = Object.freeze([UPLOAD_CHECKOUT_USES, UPLOAD_NODE_USES, 'actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333']);
+/** C-WF13: upload's checkout and Set up Node, exactly, each with its whole pinned `uses` string. */
+const UPLOAD_CHECKOUT = Object.freeze({ name: "Check out the run's commit", uses: UPLOAD_CHECKOUT_USES, with: Object.freeze({ ref: SHA_EXPR, 'persist-credentials': 'false' }) });
+const UPLOAD_NODE = Object.freeze({ name: 'Set up Node', uses: UPLOAD_NODE_USES, with: Object.freeze({ 'node-version': '24.15.0' }) });
+const isExactUses = (s, want) => isMap(s) && same(sorted(keys(s)), ['name', 'uses', 'with']) && s.name === want.name
+  && s.uses === want.uses && isMap(s.with) && same(canon(s.with), canon(want.with));
+/**
+ * C-WF13: the timeouts of sign and upload. Upload's keeps the wait inside its run time. Sign's counts only its run time, not the
+ * time it waits for the index approval, so a late approval can sign a head that upload no longer waits for: that signature is never
+ * uploaded, and a new run is dispatched.
+ */
+const TIMEOUTS = Object.freeze({ 'publish.yml': { sign: '15', upload: '120' }, 'resign.yml': { sign: '15', upload: '60' } });
+/**
+ * C-WF13: the whole upload job of each file, as SIGN_STEPS pins the sign job. UPLOAD_JOB is everything but its steps, compared as
+ * canonical JSON (see canon), so a key, a permission, an environment, a needs spelling or a timeout more or less fails. UPLOAD_STEPS
+ * is each step's name and the SHA-256 of the whole step as canonical JSON, in order, so an added, removed or moved step fails, and so
+ * does a changed run, env, with, if or uses: the flags upload.mjs and wait-sign.mjs are called with, the artifacts upload downloads
+ * and where it puts them. The checks of C-WF13 that read single fields stay, for their messages.
+ */
+const UPLOAD_JOB = Object.freeze({
+  'publish.yml': Object.freeze({
+    needs: 'build', if: `\${{ ${UPLOAD_IF} }}`, 'runs-on': RUNNER, 'timeout-minutes': '120', environment: 'mirror',
+    permissions: Object.freeze({ contents: 'read', actions: 'read' }), env: UPLOAD_ENV['publish.yml'],
+  }),
+  'resign.yml': Object.freeze({
+    needs: 'head', 'runs-on': RUNNER, 'timeout-minutes': '60', environment: 'mirror',
+    permissions: Object.freeze({ contents: 'read', actions: 'read' }), env: UPLOAD_ENV['resign.yml'],
+  }),
+});
+const UPLOAD_STEPS = Object.freeze({
+  'publish.yml': Object.freeze([
+    ['Refuse a re-run', '8ea6e265a2443446ea87f4fddd360381ee7796e64f405200a9720653eea0112c'],
+    ["Check out the run's commit", '257ab61338628698279724ef0f5a25b5546914bfad0673922994a941ab36fbf8'],
+    ['Set up Node', '17028e25c7bc3a02f7277be78d376b830a1a4302353c7e35fe29c5210a28ea93'],
+    ['Wait for the signature', '612c2ded3bc61b4b791be2e87066d96a36b0a0f50d8e79b3bb6a4f1a9226ff30'],
+    ['Install the pinned dependencies', 'f804a75c2a9e0a44c9aa6ba95309aefd85afa66c5c5eea2a2798bc92b2dbb97b'],
+    ['Check the vendored host modules', '60dc36a0e7692502576a5e8145f2bb6b7a702f471b525c8e5b3820a7213b8496'],
+    ['Download the head', 'c4e5f8fea5b930452ec53db9a59b618ea15896163137a3c1fa0801eadc07c359'],
+    ['Download the signature', '55ac6c4a8bf32237f04fc48dc8bb0eb875c66395a55b614368857604bf946e24'],
+    ['Download the catalog', '84b6033e8d6c36d7c6764282375fb7dce672a70b8a2f541f75933763ea6ae3a4'],
+    ['Download the archive list', 'ab5b060a251d5958cdfbfc3ff407b3c7a292924246bcbaf66fc42ea29df9f0cf'],
+    ['Download the throwaway public key (target test)', 'c8f15b443271876981abb9bc165120a019ae72d2e65a4b92cfcd67be521b2359'],
+    ['Check the head again', '76d17c055d00362c7a1da46f12b5050fd9cbdc7b1a8577a22e77c53afdceb213'],
+    ['Upload to the mirror (create-only archives and catalog, then compare-and-swap of the signature and the head)', '8d0dbb92d975918d37fb45c5d3aac225ab3f00f0140943aa0503d770622f3aed'],
+  ].map(Object.freeze)),
+  'resign.yml': Object.freeze([
+    ['Refuse a re-run', '8ea6e265a2443446ea87f4fddd360381ee7796e64f405200a9720653eea0112c'],
+    ["Check out the run's commit", '257ab61338628698279724ef0f5a25b5546914bfad0673922994a941ab36fbf8'],
+    ['Set up Node', '17028e25c7bc3a02f7277be78d376b830a1a4302353c7e35fe29c5210a28ea93'],
+    ['Wait for the signature', 'ccf16d897e4cc905642d244ca04467f2786ae9ac609f3dc821ad01740ee73e6e'],
+    ['Install the pinned dependencies', 'f804a75c2a9e0a44c9aa6ba95309aefd85afa66c5c5eea2a2798bc92b2dbb97b'],
+    ['Check the vendored host modules', '60dc36a0e7692502576a5e8145f2bb6b7a702f471b525c8e5b3820a7213b8496'],
+    ['Download the head', 'c4e5f8fea5b930452ec53db9a59b618ea15896163137a3c1fa0801eadc07c359'],
+    ['Download the signature', '55ac6c4a8bf32237f04fc48dc8bb0eb875c66395a55b614368857604bf946e24'],
+    ['Download the catalog', '84b6033e8d6c36d7c6764282375fb7dce672a70b8a2f541f75933763ea6ae3a4'],
+    ['Download the archive list', 'ab5b060a251d5958cdfbfc3ff407b3c7a292924246bcbaf66fc42ea29df9f0cf'],
+    ['Check the head again', '76d17c055d00362c7a1da46f12b5050fd9cbdc7b1a8577a22e77c53afdceb213'],
+    ['Upload the signature and the head (compare-and-swap on the live ETags)', '5eb8f41a710faf4aaa4b4ca2c4af96cfcb3cf976d372e4bcbf797e067853a4e2'],
+  ].map(Object.freeze)),
+});
+const UPLOAD_PIN_HOW = 'a changed upload job needs its new pin in UPLOAD_JOB or UPLOAD_STEPS, tools/lib/wfrules.mjs, read with the change';
+/**
+ * C-WF13: the env of every job of publish.yml and resign.yml, exactly; a job not named here has no env. These carry the target and
+ * the head from job to job: build's TARGET decides which index build makes (production or test), sign's HEAD_* which head it signs,
+ * upload's which head and target it uploads, verify's which index it reads.
+ */
+const JOB_ENVS = Object.freeze({
+  'publish.yml': Object.freeze({
+    build: Object.freeze({ TARGET: '${{ inputs.target }}', REPAIR: '${{ inputs.repair }}' }),
+    sign: Object.freeze({ HEAD_SHA256: '${{ needs.build.outputs.head_sha256 }}', HEAD_COMMENT: '${{ needs.build.outputs.head_comment }}' }),
+    'sign-test': Object.freeze({ HEAD_SHA256: '${{ needs.build.outputs.head_sha256 }}', HEAD_COMMENT: '${{ needs.build.outputs.head_comment }}' }),
+    upload: UPLOAD_ENV['publish.yml'],
+    verify: Object.freeze({ TARGET: '${{ inputs.target }}' }),
+  }),
+  'resign.yml': Object.freeze({
+    sign: Object.freeze({ HEAD_SHA256: '${{ needs.head.outputs.head_sha256 }}', HEAD_COMMENT: '${{ needs.head.outputs.head_comment }}' }),
+    upload: UPLOAD_ENV['resign.yml'],
+  }),
+});
+/** C-WF13: a status function, in any case: in a step's if it overrides the default success(), so the step runs after a failed wait. */
+const STATUS_FN_RE = /\b(always|failure|cancelled|success)\s*\(/i;
+const isWaitStep = (s) => isMap(s) && s.name === WAIT_STEP_NAME;
 /**
  * The job ifs the rules pin (C-WF8, C-WF10, C-WF12). Each is compared with the value as written, which must be exactly
  * `${{ <pin> }}`: GitHub never trims an if, and any text outside its `${{ }}` makes it a string that is always true (see expr).
@@ -181,7 +298,8 @@ const jobsOf = (w) => (w && isMap(w.doc.jobs) ? w.doc.jobs : Object.create(null)
 /** The ifs of a job and of its steps written without `${{`: GitHub reads each such value whole as one expression. */
 const bareIfs = (job) => [job, ...stepsOf(job)].map((n) => (isMap(n) ? n.if : undefined)).filter((v) => typeof v === 'string' && !v.includes('${{'));
 
-function triggersOf(on) {
+/** The triggers of a workflow's `on` value, as C-WF1 reads them: a name, a list of names, or the keys of a mapping. */
+export function triggersOf(on) {
   if (typeof on === 'string') return [on];
   if (Array.isArray(on)) return on.map(String);
   return keys(on);
@@ -331,7 +449,10 @@ function cwf4(ws) {
  * secret or variable, no read of a whole context (toJSON(secrets), vars.*, an index), no secrets: inherit, nothing outside the jobs,
  * each read found in any case, in every ${{ }} of every parsed key and value (texts, never the raw lines) and in every if written
  * without one (VALUE_CONTEXTS), a read of a whole context named once per expression, cut to SHOWN characters; index only on sign,
- * mirror only on upload; permissions contents: read everywhere, actions: read only on publish.yml's build and upload, nothing writes.
+ * mirror only on upload; permissions contents: read everywhere, actions: read only on publish.yml's build and on the upload of both
+ * signing workflows, where it is required (their wait step reads the run's jobs), nothing writes. In publish.yml and resign.yml a
+ * secret or variable is read only in a step's env, never in a job's env or anywhere else of a job, and never in the wait step
+ * (C-WF13), which runs before the signature is known.
  * Every job runs on runs-on: ubuntu-24.04 itself: no container, no services, no self-hosted runner or label list; no env at
  * workflow level (it would reach every job, the sign jobs included).
  */
@@ -359,6 +480,16 @@ function cwf5(ws) {
       if (env !== undefined && typeof env !== 'string') p.push(`${where(f, id)}: environment must be a plain name`);
       else if (env !== want) p.push(`${where(f, id)}: environment ${env ?? 'none'}, expected ${want ?? 'none'}`);
       if ('secrets' in job) p.push(`${where(f, id)}: passes secrets to a reusable workflow`);
+      if (SIGNING.includes(f)) {
+        // Only a step's env may read one: a job env would reach every step of the job, the wait step and the setup steps included.
+        const stepEnvs = new Set(stepsOf(job).filter((s) => isMap(s) && !isWaitStep(s) && isMap(s.env)).map((s) => s.env));
+        // Each named read once (a read of a whole context is its own problem below, once per expression).
+        const named = (es) => new Set(es.flatMap((e) => VALUE_CONTEXTS.flatMap(({ kind, re }) => [...e.matchAll(re)].filter((m) => m[1] !== undefined).map((m) => `${kind} ${m[1]}`))));
+        for (const r of named([...[...texts(job, stepEnvs)].flatMap(exprs), ...bareIfs(job)])) p.push(`${where(f, id)}: ${r} outside a step's env`);
+        stepsOf(job).forEach((s, k) => {
+          if (isWaitStep(s)) for (const r of named([...texts(s)].flatMap(exprs))) p.push(`${where(f, id, k + 1)}: ${r} in the wait step (it runs before the signature is known)`);
+        });
+      }
       for (const e of [...[...texts(job)].flatMap(exprs), ...bareIfs(job)]) {
         for (const { ctx, table, kind, re } of VALUE_CONTEXTS) {
           let whole = false;
@@ -376,6 +507,7 @@ function cwf5(ws) {
       const actionsOk = (ACTIONS_READ[f] ?? []).includes(id);
       const good = isMap(jp) && jp.contents === 'read' && keys(jp).every((k) => k === 'contents' || (k === 'actions' && actionsOk && jp.actions === 'read'));
       if (!good) p.push(`${where(f, id)}: permissions must be contents: read${actionsOk ? ' (actions: read allowed)' : ''} only, got ${JSON.stringify(jp ?? null)}`);
+      if (SIGNING.includes(f) && id === 'upload' && !(isMap(jp) && jp.actions === 'read')) p.push(`${where(f, id)}: permissions must be contents: read and actions: read (its wait step reads the run's jobs), got ${JSON.stringify(jp ?? null)}`);
     }
     for (const [id, e] of Object.entries(JOB_ENV[f] ?? {})) if (!isMap(jobs[id])) p.push(`${where(f, id)}: missing (the only job with environment ${e})`);
   }
@@ -472,7 +604,7 @@ function cwf7(ws) {
 
 /**
  * C-WF8 (publish.yml): no job that runs for target test names index; sign, sign-test and upload have the ifs PINNED_IFS pins,
- * written exactly, and upload has the plan's needs.
+ * written exactly, and upload needs build only (sign's own needs), so GitHub asks for the index and mirror approvals at once.
  */
 function cwf8(ws) {
   const f = 'publish.yml';
@@ -492,7 +624,7 @@ function cwf8(ws) {
   const st = jobs['sign-test'];
   if (!isMap(st) || 'environment' in st || !hasPinnedIf(f, 'sign-test', st)) p.push(`${where(f, 'sign-test')}: must have no environment and if exactly ${pinText(f, 'sign-test')}`);
   const up = jobs.upload;
-  if (!isMap(up) || !same(listOf(up.needs), ['build', 'sign', 'sign-test'])) p.push(`${where(f, 'upload')}: needs must be exactly [build, sign, sign-test]`);
+  if (!isMap(up) || !same(listOf(up.needs), ['build'])) p.push(`${where(f, 'upload')}: needs must be exactly [build]`);
   if (!hasPinnedIf(f, 'upload', up)) p.push(`${where(f, 'upload')}: if must be exactly ${pinText(f, 'upload')}`);
   return p;
 }
@@ -523,7 +655,10 @@ function cwf9(ws) {
   return p;
 }
 
-/** C-WF10 (resign.yml): upload needs exactly [head, sign] with GitHub's default if; head runs only when check says needed. */
+/**
+ * C-WF10 (resign.yml): upload needs exactly [head] (sign's own needs, so the index and mirror approvals are asked at once) with
+ * GitHub's default if; its wait step (C-WF13) holds it until sign succeeded. head runs only when check says needed.
+ */
 function cwf10(ws) {
   const f = 'resign.yml';
   const w = ws.wf[f];
@@ -533,8 +668,8 @@ function cwf10(ws) {
   const want = ['check', 'head', 'sign', 'upload', 'verify'];
   if (!same(sorted(keys(jobs)), want)) p.push(`${f}: jobs ${keys(jobs).join(', ')}, expected exactly ${want.join(', ')}`);
   const up = jobs.upload;
-  if (!isMap(up) || !same(listOf(up.needs), ['head', 'sign'])) p.push(`${where(f, 'upload')}: needs must be exactly [head, sign]`);
-  if (isMap(up) && 'if' in up) p.push(`${where(f, 'upload')}: if (GitHub's default runs it only when head and sign succeeded)`);
+  if (!isMap(up) || !same(listOf(up.needs), ['head'])) p.push(`${where(f, 'upload')}: needs must be exactly [head]`);
+  if (isMap(up) && 'if' in up) p.push(`${where(f, 'upload')}: if (GitHub's default runs it only when head succeeded)`);
   const head = jobs.head;
   if (!isMap(head) || !same(listOf(head.needs), ['check'])) p.push(`${where(f, 'head')}: needs must be check`);
   if (!hasPinnedIf(f, 'head', head)) p.push(`${where(f, 'head')}: if must be exactly ${pinText(f, 'head')}`);
@@ -696,9 +831,8 @@ function andTerms(e) {
  * gate (RUN_GATES); otherwise its own if is one expression (expr: text outside its `${{ }}` makes it always true), has !cancelled()
  * as a top-level && term, calls no always(), success() or failure() in any case (GitHub reads function names in any case), and has
  * needs.<job>.result == 'success' as a top-level && term for each job it names, so nothing around it (an ||, a second comparison)
- * can make it true without that job's success. Only publish.yml upload's if, written exactly as PINNED_IFS pins it, is not read
- * term by term (WHOLE_IFS): its whole if is the reviewed one (it needs sign or sign-test by target). Every needs names a job of
- * the file. publish.yml verify: needs exactly [upload] and if exactly `${{ VERIFY_IF }}`.
+ * can make it true without that job's success. Every if is read term by term, pinned or not. Every needs names a job of the file.
+ * publish.yml verify: needs exactly [upload] and if exactly `${{ VERIFY_IF }}`.
  */
 function cwf12(ws) {
   const p = [...ws.errors];
@@ -716,7 +850,7 @@ function cwf12(ws) {
         todo.push(...needsOf(n));
       }
       const skippable = [...before].filter((n) => 'if' in jobs[n] && !(RUN_GATES[f] ?? []).includes(n)).sort();
-      if (skippable.length === 0 || ((WHOLE_IFS[f] ?? []).includes(id) && hasPinnedIf(f, id, job))) continue;
+      if (skippable.length === 0) continue;
       if (!('if' in job)) {
         p.push(`${where(f, id)}: no if, so GitHub skips it whenever ${orList(skippable)} is skipped (give it if: \${{ !cancelled() && needs.<job>.result == 'success' }} for each job it needs)`);
         continue;
@@ -739,6 +873,128 @@ function cwf12(ws) {
   return [...new Set(p)];
 }
 
+/** Every env of a workflow that would set a name in a step's environment: the workflow's, each job's and each step's, with its place. */
+function* envsOf(f, w) {
+  if (isMap(w.doc.env)) yield [f, w.doc.env];
+  for (const [id, job] of Object.entries(jobsOf(w))) {
+    if (!isMap(job)) continue;
+    if (isMap(job.env)) yield [where(f, id), job.env];
+    for (const [k, s] of stepsOf(job).entries()) if (isMap(s) && isMap(s.env)) yield [where(f, id, k + 1), s.env];
+  }
+}
+
+/**
+ * C-WF13 (publish.yml, resign.yml; option F, one approval each of index and mirror, asked at the same time): upload needs only
+ * sign's own needs, so it no longer waits for sign, and its own wait step holds it until the run's sign job succeeded.
+ * - No job has a job-level name: wait-sign finds sign by its job id, which GitHub shows as the job's name only without one.
+ * - No env sets GITHUB_RUN_ID (workflow, job or step), so the run the wait reads is GitHub's own.
+ * - The workflow has only the keys SIGNING_TOP_KEYS (no env or defaults, in any spelling), so nothing reaches upload from above.
+ * - upload: only the keys UPLOAD_JOB_KEYS (no defaults, shell, working-directory or continue-on-error), needs exactly
+ *   [<sign's needs>], permissions contents: read and actions: read, env exactly UPLOAD_ENV (TARGET exactly UPLOAD_TARGET; no
+ *   BASH_ENV, NODE_OPTIONS or other key), the timeouts TIMEOUTS of sign and upload.
+ * - upload's steps: each has only the keys STEP_KEYS (so no `If:` GitHub might read and the rules would not); the run-attempt
+ *   guard, then the checkout and Set up Node exactly UPLOAD_CHECKOUT and UPLOAD_NODE (keys name, uses, with; with exactly as
+ *   pinned, so no repository or mirror), then the wait step,
+ *   exactly { name, env: WAIT_ENV, run: WAIT_RUN }: no if, no continue-on-error, nothing else; it is there once. No later step has
+ *   continue-on-error or an if that calls a status function (STATUS_FN_RE), so nothing of upload runs after a failed wait.
+ * - Every `uses` of an upload step is one of UPLOAD_ACTIONS, the whole string with its sha: no other action, no other spelling of
+ *   owner/repo (GitHub reads it case-insensitively, C-WF2 keys pins by the string), no local `./` action, no `docker://` image.
+ *   Each action's pre: hook (or image build) runs at job start and each post: of steps 1-3 runs after a failed wait, so only these
+ *   pinned actions run around the wait. Job-level uses (a reusable workflow), container, services and strategy are kept out by
+ *   UPLOAD_JOB_KEYS.
+ * - The whole upload job, as C-WF7 pins sign: everything but its steps exactly UPLOAD_JOB, and its steps exactly UPLOAD_STEPS
+ *   (each step's name and SHA-256, in order). So every run line, flag (upload.mjs's --target, --key, --prefix, ...), env, with
+ *   and if of upload is the one read here; the field checks above give the clearer message for the changes they see.
+ * - Every job's env exactly JOB_ENVS, none for a job not named there: build's TARGET and REPAIR, sign's and sign-test's HEAD_*,
+ *   upload's, verify's TARGET. A step-level env override (a production TARGET on one step of a run dispatched for test) passes
+ *   these rules; upload.mjs's prefix check refuses it at run time.
+ * Not covered: the code the steps run and the files it reads, which are the repository's content at github.sha and not read by
+ * these rules: tools/publish/wait-sign.mjs, upload.mjs, tools/vendor-host.mjs, the tools/lib files they import, package-lock.json
+ * for npm ci, and any file the pinned actions read (package.json for setup-node, for example). Not pinned either: the steps of
+ * build (they make the head, the catalog, the archive list and build's outputs head_sha256 and head_comment, so the bytes sign is
+ * asked to approve), of sign-test (the test signature and test-key artifacts), of resign.yml's check and head, and of verify;
+ * and the job heads other than upload's beyond what C-WF5, C-WF7, C-WF8, C-WF10, C-WF12 and this rule check. That code and those
+ * steps decide what is built, signed and uploaded; review of each change to them is what guards them.
+ */
+function cwf13(ws) {
+  const p = [...ws.errors];
+  for (const f of SIGNING) {
+    const w = ws.wf[f];
+    if (!w) { p.push(`${f}: missing`); continue; }
+    const jobs = jobsOf(w);
+    for (const [id, job] of Object.entries(jobs)) if (isMap(job) && 'name' in job) p.push(`${where(f, id)}: a job-level name (wait-sign finds sign by its job id; a name would let another job be shown as sign)`);
+    for (const [at, env] of envsOf(f, w)) for (const k of keys(env)) if (k.toUpperCase() === 'GITHUB_RUN_ID') p.push(`${at}: env sets GITHUB_RUN_ID (the wait reads GitHub's own run)`);
+    for (const [id, want] of Object.entries(TIMEOUTS[f])) {
+      const job = jobs[id];
+      if (!isMap(job) || job['timeout-minutes'] !== want) p.push(`${where(f, id)}: timeout-minutes must be ${want}, got ${JSON.stringify(isMap(job) ? job['timeout-minutes'] ?? null : null)}`);
+    }
+    for (const [id, job] of Object.entries(jobs)) {
+      const want = Object.hasOwn(JOB_ENVS[f], id) ? JOB_ENVS[f][id] : undefined;
+      const got = isMap(job) ? job.env : undefined;
+      if (want === undefined ? got !== undefined : !isMap(got) || canon(got) !== canon(want)) {
+        p.push(`${where(f, id)}: env must be exactly ${want === undefined ? 'none' : JSON.stringify(want)} (JOB_ENVS: the target and the head each job builds, signs, uploads or reads)`);
+      }
+    }
+    const up = jobs.upload;
+    if (!isMap(up)) { p.push(`${where(f, 'upload')}: missing`); continue; }
+    if (!same(listOf(up.needs), [SIGN_NEEDS[f]])) p.push(`${where(f, 'upload')}: needs must be exactly [${SIGN_NEEDS[f]}], sign's own needs (got ${JSON.stringify(up.needs ?? null)})`);
+    const jp = up.permissions;
+    if (!isMap(jp) || jp.contents !== 'read' || jp.actions !== 'read') p.push(`${where(f, 'upload')}: permissions must be contents: read and actions: read (the wait step reads the run's jobs)`);
+    for (const k of keys(w.doc)) if (!SIGNING_TOP_KEYS.includes(k)) p.push(`${f}: key ${k} at workflow level (only ${SIGNING_TOP_KEYS.join(', ')}; an env or defaults would reach upload's wait step)`);
+    for (const k of keys(up)) if (!UPLOAD_JOB_KEYS.includes(k)) p.push(`${where(f, 'upload')}: key ${k} (only ${UPLOAD_JOB_KEYS.join(', ')})`);
+    const target = isMap(up.env) ? up.env.TARGET : undefined;
+    if (target !== UPLOAD_TARGET[f]) p.push(`${where(f, 'upload')}: env TARGET must be exactly ${JSON.stringify(UPLOAD_TARGET[f])}, got ${JSON.stringify(target ?? null)}`);
+    if ('continue-on-error' in up) p.push(`${where(f, 'upload')}: continue-on-error`);
+    const head = Object.fromEntries(Object.entries(up).filter(([k]) => k !== 'steps'));
+    if (canon(head) !== canon(UPLOAD_JOB[f])) p.push(`${where(f, 'upload')}: must be exactly ${canon(UPLOAD_JOB[f])} apart from its steps (${UPLOAD_PIN_HOW})`);
+    const steps = stepsOf(up);
+    const pins = UPLOAD_STEPS[f];
+    if (!Array.isArray(up.steps) || steps.length !== pins.length) {
+      p.push(`${where(f, 'upload')}: ${steps.length} steps, the pinned list has ${pins.length} (${UPLOAD_PIN_HOW})`);
+    } else {
+      for (const [k, [name, sum]] of pins.entries()) {
+        const got = { name: isMap(steps[k]) ? steps[k].name ?? null : null, sum: sha256(canon(steps[k])) };
+        if (got.name !== name || got.sum !== sum) {
+          p.push(`${where(f, 'upload', k + 1)}: ${JSON.stringify(got.name)} sha256 ${got.sum}, pinned ${JSON.stringify(name)} sha256 ${sum} (${UPLOAD_PIN_HOW})`);
+        }
+      }
+    }
+    steps.forEach((s, k) => {
+      if (isMap(s)) for (const key of keys(s)) if (!STEP_KEYS.includes(key)) p.push(`${where(f, 'upload', k + 1)}: key ${key} (not a step key GitHub reads as written)`);
+    });
+    if (!same(steps[0], { ...GUARD_STEP })) p.push(`${where(f, 'upload', 1)}: must be the run-attempt guard (${GUARD_STEP.name})`);
+    if (!isCheckout(steps[1]) || !isExactUses(steps[1], UPLOAD_CHECKOUT)) {
+      p.push(`${where(f, 'upload', 2)}: must be exactly the checkout (name ${JSON.stringify(UPLOAD_CHECKOUT.name)}, uses ${UPLOAD_CHECKOUT.uses}, with exactly ${JSON.stringify(UPLOAD_CHECKOUT.with)}; no other key)`);
+    }
+    if (!isExactUses(steps[2], UPLOAD_NODE)) {
+      p.push(`${where(f, 'upload', 3)}: must be exactly Set up Node (uses ${UPLOAD_NODE.uses}, with exactly ${JSON.stringify(UPLOAD_NODE.with)}; no other key)`);
+    }
+    steps.forEach((s, k) => {
+      if (isMap(s) && 'uses' in s && !UPLOAD_ACTIONS.includes(s.uses)) {
+        p.push(`${where(f, 'upload', k + 1)}: uses ${JSON.stringify(s.uses)} is not one of the actions upload may use (UPLOAD_ACTIONS, tools/lib/wfrules.mjs: ${UPLOAD_ACTIONS.join(', ')}); every action of the job runs before the wait`);
+      }
+    });
+    const wait = { name: WAIT_STEP_NAME, env: { ...WAIT_ENV }, run: WAIT_RUN[f] };
+    // yamlsub keeps a plain scalar's text; a block run would end in a line break, so the run is compared with and without one.
+    const s4 = steps[3];
+    const runOk = isMap(s4) && (s4.run === WAIT_RUN[f] || s4.run === `${WAIT_RUN[f]}\n`);
+    if (!isMap(s4) || !same(sorted(keys(s4)), ['env', 'name', 'run']) || s4.name !== wait.name || !same(canon(s4.env), canon(wait.env)) || !runOk) {
+      p.push(`${where(f, 'upload', 4)}: must be exactly the step ${WAIT_STEP_NAME} (env exactly GH_TOKEN: \${{ github.token }}, run exactly ${JSON.stringify(WAIT_RUN[f])}, no if, no continue-on-error), right after Set up Node`);
+    }
+    const waits = steps.filter(isWaitStep).length;
+    if (waits !== 1) p.push(`${where(f, 'upload')}: ${waits} steps named ${WAIT_STEP_NAME}, expected exactly one`);
+    steps.forEach((s, k) => {
+      if (k < 3 || !isMap(s)) return;
+      if ('continue-on-error' in s) p.push(`${where(f, 'upload', k + 1)}: continue-on-error (a failed step, the wait included, must end the job)`);
+      if (k === 3) return;
+      const c = typeof s.if === 'string' ? STATUS_FN_RE.exec(s.if) : null;
+      if (c) p.push(`${where(f, 'upload', k + 1)}: if calls ${c[1]}() (it would run after a failed wait)`);
+      else if ('if' in s && typeof s.if !== 'string') p.push(`${where(f, 'upload', k + 1)}: if is not text`);
+    });
+  }
+  return [...new Set(p)];
+}
+
 export const RULES = Object.freeze({
   'C-WF1': cwf1,
   'C-WF2': cwf2,
@@ -752,4 +1008,5 @@ export const RULES = Object.freeze({
   'C-WF10': cwf10,
   'C-WF11': cwf11,
   'C-WF12': cwf12,
+  'C-WF13': cwf13,
 });

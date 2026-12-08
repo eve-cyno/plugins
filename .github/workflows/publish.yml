@@ -1,6 +1,7 @@
 # Publishes the plugin index: checks and builds it on main, signs its head with the index key and uploads it to
-# plugins.eve-cyno.dev (docs/RUNBOOK.md). Manual only. Every approval of index and mirror follows the runbook's "Before every index
-# and mirror approval"; the job summaries are a convenience, never the reading.
+# plugins.eve-cyno.dev (docs/RUNBOOK.md). Manual only. One approval each of index and mirror, asked at the same time (upload needs
+# only build); every approval follows the runbook's "Before every index and mirror approval"; the job summaries are a convenience,
+# never the reading.
 # - One commit per run: github.sha (no sha input, never a branch name); the build job fails unless that commit is still the head of
 #   main. No re-runs: the first step of every job fails on any attempt but the first, so a re-run never signs or uploads with the
 #   artifacts it kept; dispatch a new run instead.
@@ -11,13 +12,14 @@
 #   out only the public keys folder and runs no repository code, no Node, npm or AWS CLI. The secret key goes to a 0600 file under
 #   $RUNNER_TEMP and its passphrase to minisign's stdin from an unexported shell variable; an always() step shreds the key file.
 # - sign-test (target test): no environment, so no index secret can reach it; signs with a throwaway key made in the run.
-# - upload: environment mirror (main only, approved by its required reviewer); the R2 secrets reach its upload step only.
+# - upload: environment mirror (main only, approved by its required reviewer); the R2 secrets reach its upload step only. It no
+#   longer needs sign: its step "Wait for the signature" (tools/publish/wait-sign.mjs, right after Set up Node, before npm ci and
+#   every download) fails the job unless this run's sign job (sign-test for target test) succeeded, waiting up to 45 minutes (C-WF13).
 # - verify: reads the live index back. A red verify is never re-run: re-check it locally (docs/RUNBOOK.md). It carries its own if
-#   (C-WF12): one of sign and sign-test is skipped in every run, and GitHub skips a job left with the default if whenever any job
-#   before it was skipped, even when upload succeeded.
+#   (C-WF12): upload carries one, and GitHub skips a job left with the default if whenever any job before it was skipped.
 # - Inputs and outputs reach the scripts through env, never through an expression inside run.
 # - tools/build-index.mjs and tools/check.mjs come with plan task 1.7, tools/publish/ with task 2.4; the calls below are their
-#   command lines. tools/test/workflows.test.mjs checks the rules above on this file (C-WF1 to C-WF12).
+#   command lines. tools/test/workflows.test.mjs checks the rules above on this file (C-WF1 to C-WF13).
 name: publish
 run-name: publish ${{ inputs.target }}${{ inputs.repair && ' REPAIR' || '' }}
 
@@ -415,8 +417,8 @@ jobs:
           retention-days: 35
 
   upload:
-    needs: [build, sign, sign-test]
-    if: ${{ !cancelled() && needs.build.result == 'success' && ((inputs.target == 'production' && needs.sign.result == 'success') || (inputs.target == 'test' && needs.sign-test.result == 'success')) }}
+    needs: build
+    if: ${{ !cancelled() && needs.build.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     environment: mirror
@@ -442,6 +444,11 @@ jobs:
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24.15.0
+
+      - name: Wait for the signature
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node tools/publish/wait-sign.mjs --run-id "$GITHUB_RUN_ID" --target "$TARGET"
 
       - name: Install the pinned dependencies
         run: npm ci --ignore-scripts

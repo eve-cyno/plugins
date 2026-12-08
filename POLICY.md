@@ -18,6 +18,9 @@ the checks pass and a maintainer has read the change.
 A maintainer also reviews every version whose plugin.json sets `wasm: true`. Each WebAssembly file must be built from public source
 named in the entry's `source`, with the build command in that source, and the plugin may compile only WebAssembly files inside its
 archive, never bytes it downloads or receives.
+For the project's own (first-party) plugins, those two rules are checked by the project's tool (`tools/wasm-check.mjs`): it rebuilds
+each WebAssembly file from the named source and compares the SHA-256, and it scans the plugin's pages and Workers for WebAssembly
+loads. Every other plugin's WebAssembly is read by a maintainer as above.
 There is no fixed review time.
 
 ## What we do not list
@@ -39,6 +42,7 @@ a version is added.
 
 We revoke a plugin version that breaks this policy or harms its users. The app turns it off at its next check (at most four hours
 later, or at its next start) and keeps its data. Each revocation gives a one-line reason and a date.
+A bad first-party version is revoked, never only unlisted.
 
 ## No accounts, no install counts, no ratings
 

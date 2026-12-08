@@ -13,15 +13,21 @@
 //     showed it. The objects are compared, never the printed names. Before that, <head> must be the merge of <H> on <base>, with
 //     exactly the parents <base> and <H> in that order, as its commit object names them; anything else (a fast-forward, a squash,
 //     an octopus, swapped parents, the merge of another head than <H>) is an error.
+//   SCOPE VENDOR-ONLY (exit 5, only with --vendor): what would be OWNER is a vendor-only change: every change is a regular file
+//     (mode 100644 on each side that exists) added, changed or deleted under vendor/eve-cyno-host/, with a plain path (no `.`,
+//     `..` or `.git*` part). A mix with entries or any other path, a mode change, a link, a submodule, a type change or a rename
+//     into vendor/ (a deletion outside it) stays OWNER. The tool judges the paths only, never the content: the vendor check
+//     (tools/vendor-host.mjs --check) does that. Without --vendor the output is as before.
 // It reads git plumbing only (rev-parse, merge-base, diff-tree of two commits: no worktree, no index, no diff driver, no
 // .gitattributes, no .gitmodules, no replace refs, no rename detection), imports nothing from the candidate repository and runs
 // none of its code: run it from the trusted worktree of docs/RUNBOOK.md "Roles", never from the checkout under review. With
 // --merge-base it compares <head> with the one merge base of <base> and <head> (what `git diff <base>...<head>` shows); more than
 // one merge base is an error.
 //
-// Usage: node tools/merge-scope.mjs --repo-dir <checkout> --base <rev> --head <rev> [--merge-base] [--read <full commit id>]
+// Usage: node tools/merge-scope.mjs --repo-dir <checkout> --base <rev> --head <rev> [--merge-base] [--vendor | --read <full commit id>]
 // --read takes <H> by all 40 (or 64) hex digits only, as the owner's "merge" names it; a short id or a ref name is a usage error.
-// Exit 0 ENTRIES-ONLY, 3 OWNER, 4 UNREAD, 1 error (no SCOPE line), 2 usage. Paths are printed as they are when they hold only
+// --vendor with --read is a usage error.
+// Exit 0 ENTRIES-ONLY, 3 OWNER, 4 UNREAD, 5 VENDOR-ONLY, 1 error (no SCOPE line), 2 usage. Paths are printed as they are when they hold only
 // [A-Za-z0-9._/@+=,-], else quoted with every other character as \u{hex}, so a path cannot forge a line.
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';
@@ -59,6 +65,29 @@ export function ownerReason(r) {
   if (r.dstMode !== FILE_MODE) return `mode ${r.dstMode} (an entry is a regular file, mode ${FILE_MODE})`;
   if (r.status === 'M' && r.srcMode !== FILE_MODE) return `mode ${r.srcMode} to ${r.dstMode}`;
   return null;
+}
+
+const VENDOR_PREFIX = 'vendor/eve-cyno-host/';
+const NO_FILE = '000000';
+
+/**
+ * Whether the change `r` is in the vendor scope: a regular file (mode 100644 on each side that exists) added, changed or
+ * deleted under vendor/eve-cyno-host/, its path only plain characters, with no empty, `.` or `..` part and no part that starts
+ * with `.git` in any case (.gitattributes, .gitmodules and the like change how git reads the tree). Anything else is not.
+ */
+function vendorChange(r) {
+  if (!r.path.startsWith(VENDOR_PREFIX) || !/^[A-Za-z0-9._/@+=,-]+$/.test(r.path)) return false;
+  const parts = r.path.slice(VENDOR_PREFIX.length).split('/');
+  if (parts.some((p) => p === '' || p === '.' || p === '..' || p.toLowerCase().startsWith('.git'))) return false;
+  if (r.status === 'A') return r.srcMode === NO_FILE && r.dstMode === FILE_MODE;
+  if (r.status === 'M') return r.srcMode === FILE_MODE && r.dstMode === FILE_MODE;
+  if (r.status === 'D') return r.srcMode === FILE_MODE && r.dstMode === NO_FILE;
+  return false;
+}
+
+/** Whether `changes` (at least one) are all in the vendor scope (vendorChange): SCOPE VENDOR-ONLY with --vendor. */
+export function vendorOnly(changes) {
+  return changes.length > 0 && changes.every(vendorChange);
 }
 
 /**
@@ -140,8 +169,11 @@ function oneMergeBase(repoDir, a, b, env) {
  * ENTRIES-ONLY; unread not empty: UNREAD) or { ok: false, why }. `mergeBase`: compare with the one merge base of the two.
  * `read`: the commit <H> the owner read; every owner path must be the object <H> names there, and one <H> changed from the merge
  * base of `base` and <H> (so the compare view <merge base>...<H> showed it), else it is unread.
+ * `vendor`: also tell whether the owner paths are a vendor-only change (`vendorOnly: true`, VENDOR-ONLY); never with `read`.
+ * Without it `vendorOnly` is always false.
  */
-export function mergeScope({ repoDir, base, head, mergeBase = false, read = null, env = process.env }) {
+export function mergeScope({ repoDir, base, head, mergeBase = false, read = null, vendor = false, env = process.env }) {
+  if (vendor && read !== null) return { ok: false, why: '--vendor and --read do not go together' };
   const b = commitOf(repoDir, base, env);
   if (b.why) return { ok: false, why: b.why };
   const h = commitOf(repoDir, head, env);
@@ -164,6 +196,9 @@ export function mergeScope({ repoDir, base, head, mergeBase = false, read = null
     if (i < SHOWN_LINES) lines.push(`${why ? 'owner' : 'entry'} ${r.status} ${shown(r.path)}${why ? `: ${why}` : ''}`);
   }
   if (c.changes.length > SHOWN_LINES) lines.push(`... ${c.changes.length - SHOWN_LINES} more changes (${c.changes.length} in all)`);
+  // Every vendor change is an owner path, so an entries-only change (or none) stays ENTRIES-ONLY, and a mix is OWNER.
+  const isVendorOnly = vendor && vendorOnly(c.changes);
+  if (isVendorOnly) lines.push(`vendor: all ${c.changes.length} changes are regular files (mode ${FILE_MODE}) added, changed or deleted under ${VENDOR_PREFIX}`);
   const unread = [];
   if (read !== null) {
     const r = commitOf(repoDir, read, env);
@@ -202,17 +237,20 @@ export function mergeScope({ repoDir, base, head, mergeBase = false, read = null
     if (unread.length > SHOWN_LINES) lines.push(`... ${unread.length - SHOWN_LINES} more unread paths (${unread.length} in all)`);
     if (unread.length === 0) lines.push(`read ${r.oid} (merge base ${mb.oid}): ${owner.length} owner paths, each the object ${r.oid} names and changed by it`);
   }
-  return { ok: true, lines, owner: owner.map((o) => o.path), unread };
+  return { ok: true, lines, owner: owner.map((o) => o.path), unread, vendorOnly: isVendorOnly };
 }
 
-const USAGE = 'usage: node tools/merge-scope.mjs --repo-dir <checkout> --base <rev> --head <rev> [--merge-base] [--read <full commit id>]';
+const USAGE = 'usage: node tools/merge-scope.mjs --repo-dir <checkout> --base <rev> --head <rev> [--merge-base] [--vendor | --read <full commit id>]';
 
 function main(argv) {
   let a;
   try {
     a = parseArgs({
       args: argv, strict: true, allowPositionals: false,
-      options: { 'repo-dir': { type: 'string' }, base: { type: 'string' }, head: { type: 'string' }, 'merge-base': { type: 'boolean' }, read: { type: 'string' } },
+      options: {
+        'repo-dir': { type: 'string' }, base: { type: 'string' }, head: { type: 'string' }, 'merge-base': { type: 'boolean' }, read: { type: 'string' },
+        vendor: { type: 'boolean' },
+      },
     }).values;
   } catch (e) {
     process.stderr.write(`${oneLine(e.message)}\n${USAGE}\n`);
@@ -224,19 +262,26 @@ function main(argv) {
       return 2;
     }
   }
+  if (a.vendor === true && a.read !== undefined) {
+    process.stderr.write(`--vendor and --read do not go together: --vendor is for step 1.4a, before the merge\n${USAGE}\n`);
+    return 2;
+  }
   if (a.read !== undefined && !OID_RE.test(a.read)) {
     process.stderr.write(`--read must name a commit by all 40 (or 64) hex digits, as the owner's "merge" names <H>; never a short id or a ref name\n${USAGE}\n`);
     return 2;
   }
-  const r = mergeScope({ repoDir: path.resolve(a['repo-dir']), base: a.base, head: a.head, mergeBase: a['merge-base'] === true, read: a.read ?? null });
+  const r = mergeScope({
+    repoDir: path.resolve(a['repo-dir']), base: a.base, head: a.head, mergeBase: a['merge-base'] === true, read: a.read ?? null, vendor: a.vendor === true,
+  });
   if (!r.ok) {
     process.stderr.write(`ERROR ${oneLine(r.why)}\n`);
     return 1;
   }
   const named = (ps) => `${ps.slice(0, SHOWN_NAMES).map(shown).join(' ')}${ps.length > SHOWN_NAMES ? ` ... (${ps.length} paths in all)` : ''}`;
-  const verdict = r.unread.length > 0 ? `SCOPE UNREAD ${named(r.unread)}` : r.owner.length === 0 ? 'SCOPE ENTRIES-ONLY' : `SCOPE OWNER ${named(r.owner)}`;
+  const verdict = r.unread.length > 0 ? `SCOPE UNREAD ${named(r.unread)}` : r.owner.length === 0 ? 'SCOPE ENTRIES-ONLY'
+    : r.vendorOnly ? 'SCOPE VENDOR-ONLY' : `SCOPE OWNER ${named(r.owner)}`;
   process.stdout.write(`${[...r.lines, verdict].join('\n')}\n`);
-  return r.unread.length > 0 ? 4 : r.owner.length === 0 ? 0 : 3;
+  return r.unread.length > 0 ? 4 : r.owner.length === 0 ? 0 : r.vendorOnly ? 5 : 3;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {

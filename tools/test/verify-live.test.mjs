@@ -41,9 +41,9 @@ async function published(name, prefix, keyPrefix, s) {
   walk('');
   objs[name] = out;
 }
-function serve(objects) {
+function serve(objects, edge = {}) {
   current = path.join(tempDir('vl'), 'bucket.json');
-  writeBucket(current, { objects });
+  writeBucket(current, { objects, edge });
   return current;
 }
 const verify = (args) => run(TOOL, args);
@@ -115,6 +115,21 @@ describe('verify-live', () => {
     const m = await verify(['--target', 'production', '--in', T, '--prefix', P, '--key', PUB]);
     assert.equal(m.code, 1);
     assert.match(m.stdout, /^FAIL read .*index\.json: HTTP 404/m);
+  });
+
+  test('VL-unreadable: a read that says nothing about the index (503, 429) is FAIL unreadable; a 404 stays FAIL read', async () => {
+    const k = `v1/archives/${sha(A100)}.zip`;
+    for (const status of [503, 429]) {
+      serve(objs.B, { [k]: { status } });
+      const r = await verify(['--target', 'production', '--in', T, '--prefix', P, '--key', PUB]);
+      assert.equal(r.code, 1, r.stdout + r.stderr);
+      assert.match(r.stdout, new RegExp(`^FAIL unreadable the live index cannot be read back: archives/[0-9a-f]{64}\\.zip: HTTP ${status}$`, 'm'));
+      assert.doesNotMatch(r.stdout, /^FAIL read /m);
+    }
+    serve(objs.B, { [k]: { status: 404 } });
+    const g = await verify(['--target', 'production', '--in', T, '--prefix', P, '--key', PUB]);
+    assert.equal(g.code, 1);
+    assert.match(g.stdout, /^FAIL read the live index cannot be read back: archives\/[0-9a-f]{64}\.zip: HTTP 404$/m);
   });
 
   test('VL-test-target: test/v1/ with the run\'s throwaway key from test.pub; without it, a refusal', async () => {

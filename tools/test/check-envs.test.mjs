@@ -11,7 +11,8 @@ import fs from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { after, describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { PROBES, PROBE_ENV, PROBE_MESSAGE, checkEnvs } from '../check-envs.mjs';
+import { DISPATCH_MESSAGES, PROBES, PROBE_ENV, PROBE_MESSAGE, PROBE_REF, checkEnvs } from '../check-envs.mjs';
+import { TRIGGERS } from '../lib/wfrules.mjs';
 import { REVIEWER, envDoc, makeGhStub, repoWith, stubEnv, userReviewer } from './ghstub.mjs';
 
 const TOOL = fileURLToPath(new URL('../check-envs.mjs', import.meta.url));
@@ -20,7 +21,14 @@ after(() => { for (const t of temps) fs.rmSync(t, { recursive: true, force: true
 const BIN = makeGhStub(temps);
 
 const R = 'repos/eve-cyno/plugins';
-const good = repoWith({ 'README.md': 'The plugin index.\n', 'tools/x.mjs': 'export const n = 19876543;\nexport const s = "reviewer-accounts";\n' }, temps);
+/** The repository's own check.yml: its only trigger is pull_request, so a dispatch of it can start nothing (C-WF1, TRIGGERS). */
+const CHECK_PATH = '.github/workflows/check.yml';
+const CHECK_YML = fs.readFileSync(new URL('../../.github/workflows/check.yml', import.meta.url), 'utf8');
+const CHECK_ON = 'on:\n  pull_request:\n    branches: [main]\n';
+assert.ok(CHECK_YML.includes(CHECK_ON), 'the trigger block the mutants below replace');
+/** A commit <B> as repoWith makes it, with the repository's check.yml at <B> unless `files` names another. */
+const repoB = (files, opts) => repoWith({ [CHECK_PATH]: CHECK_YML, ...files }, temps, opts);
+const good = repoB({ 'README.md': 'The plugin index.\n', 'tools/x.mjs': 'export const n = 19876543;\nexport const s = "reviewer-accounts";\n' });
 /** The login or the id of the test reviewer, anywhere in a text. */
 const NAMES_REVIEWER = new RegExp(`${REVIEWER.login}|${REVIEWER.id}`, 'i');
 
@@ -38,6 +46,10 @@ const keyOf = (a) => `${(a.find((x) => x.startsWith('--method=')) ?? '').slice(9
 const probeKey = (pr) => `${pr.method} ${pr.endpoint}`;
 const ENV_GET = `GET ${R}/environments/${PROBE_ENV}`;
 const ENV_PUT = `PUT ${R}/environments/${PROBE_ENV}`;
+const HEAD_GET = `GET ${R}/git/ref/heads/${PROBE_REF}`;
+const TAG_GET = `GET ${R}/git/ref/tags/${PROBE_REF}`;
+const DISPATCH = `POST ${R}/actions/workflows/check.yml/dispatches`;
+const [NO_REF, NO_TRIGGER] = ['No ref found for: c-env1-probe-no-such-ref', "Workflow does not have 'workflow_dispatch' trigger"];
 const ALLOWED = PROBES.filter((p) => p.expect === 200);
 const DENIED = PROBES.filter((p) => p.expect === 403);
 
@@ -79,8 +91,10 @@ function routes(o = {}) {
     [`GET ${R}/environments/index/deployment-branch-policies?per_page=100`]: o.indexPolicies ?? { stdout: policies() },
     [`GET ${R}/environments/mirror/deployment-branch-policies?per_page=100`]: o.mirrorPolicies ?? { stdout: policies() },
   };
-  for (const pr of PROBES) r[probeKey(pr)] = o.probes?.[pr.key] ?? (pr.expect === 200 ? http(200) : http(403, PROBE_MESSAGE));
+  for (const pr of PROBES) r[probeKey(pr)] = o.probes?.[pr.key] ?? (pr.expect === 200 ? http(200) : pr.expect === 422 ? http(422, NO_REF) : http(403, PROBE_MESSAGE));
   r[ENV_GET] = o.probeEnvGet ?? http(404, 'Not Found');
+  r[HEAD_GET] = o.headGet ?? http(404, 'Not Found');
+  r[TAG_GET] = o.tagGet ?? http(404, 'Not Found');
   for (const [k, route] of Object.entries(STORED)) r[route] = o.stored?.[k] ?? STORED_DEFAULT[k];
   r[ENVS] = o.environments ?? { stdout: envList(['index', 'mirror', 'github-pages']) };
   Object.assign(r, o.extra ?? {});
@@ -91,6 +105,7 @@ async function run(o = {}, { repo = good, rev } = {}) {
   const { env, log } = stubEnv(BIN, routes(o), temps);
   const r = await checkEnvs({ rev: rev ?? repo.rev, repoDir: repo.dir, env });
   assert.equal(r.lines.some((l) => l.startsWith('ALARM')), r.alarms.length > 0, 'every alarm is also an output line');
+  for (const a of log()) assert.ok(!a.includes('--method=DELETE'), `no DELETE is ever sent (with Actions write it could succeed): ${keyOf(a)}`);
   return { ...r, text: r.lines.join('\n'), calls: log() };
 }
 const fails = async (o, re, opts) => {
@@ -103,7 +118,7 @@ const fails = async (o, re, opts) => {
 };
 
 describe('C-ENV1 settings', () => {
-  test('CE-pass: both environments right, <B> clean, the four refusals 403 and the two secrets lists 200: PASS; only ids, settings and secret names are read', async () => {
+  test('CE-pass: both environments right, <B> clean, the three refusals 403, the two secrets lists 200 and the dispatch 422: PASS; only ids, settings and secret names are read', async () => {
     const r = await run();
     assert.equal(r.ok, true, r.text);
     assert.match(r.text, /C-ENV1 PASS/);
@@ -113,30 +128,38 @@ describe('C-ENV1 settings', () => {
     const secretReads = r.calls.filter((a) => /secrets|variables/.test(a[a.length - 1])).map(keyOf).sort();
     assert.deepEqual(secretReads, [`GET ${R}/actions/secrets`, `GET ${R}/environments/index/secrets`, ...Object.values(STORED)].sort(),
       'the two probes and the lists of secrets and variables, all GET');
-    for (const k of [...PROBES.map(probeKey), ENV_GET]) {
+    for (const k of [...PROBES.map(probeKey), ENV_GET, HEAD_GET, TAG_GET]) {
       const a = r.calls.find((c) => keyOf(c) === k);
       assert.ok(a.includes('-i'), `${k} is read with its status line and headers`);
     }
     for (const pr of ALLOWED) assert.match(r.text, new RegExp(`PASS probe ${pr.name}: GET \\S+ answered HTTP 200 \\(allowed`));
     for (const pr of DENIED) assert.match(r.text, new RegExp(`PASS probe ${pr.name.replace(/[()]/g, '\\$&')}: ${pr.method} \\S+ answered HTTP 403 "`));
+    assert.match(r.text, /^PASS probe Actions write \(dispatch\): POST repos\/eve-cyno\/plugins\/actions\/workflows\/check\.yml\/dispatches answered HTTP 422 "No ref found for: c-env1-probe-no-such-ref"/m);
     assert.deepEqual(r.alarms, []);
   });
-  test('CE-probe-set: the six probes; Secrets and Environments are allowed (owner 2026-11-18), the other four refused', () => {
+  test('CE-probe-set: the six probes; Secrets and Environments are allowed (owner 2026-11-18), the dispatch answers 422, the other three are refused', () => {
     assert.deepEqual(PROBES.map((p) => [p.key, p.name, p.expect, p.method, p.endpoint]), [
       ['admin', 'Administration', 403, 'GET', `${R}/keys`],
       ['env', 'Environments', 200, 'GET', `${R}/environments/index/secrets`],
       ['secrets', 'Secrets', 200, 'GET', `${R}/actions/secrets`],
       ['deploy', 'Deployments (approve)', 403, 'POST', `${R}/actions/runs/1/pending_deployments`],
-      ['actions', 'Actions write', 403, 'DELETE', `${R}/actions/artifacts/1`],
+      ['dispatch', 'Actions write (dispatch)', 422, 'POST', `${R}/actions/workflows/check.yml/dispatches`],
       ['envcreate', 'Administration (create environment)', 403, 'PUT', `${R}/environments/c-env1-probe-denied`],
     ]);
     assert.equal(PROBE_ENV, 'c-env1-probe-denied');
+    assert.equal(PROBE_REF, 'c-env1-probe-no-such-ref');
+    assert.deepEqual([...DISPATCH_MESSAGES], [NO_REF, NO_TRIGGER]);
+    assert.deepEqual(PROBES.find((p) => p.key === 'dispatch').fields, ['-f', 'ref=c-env1-probe-no-such-ref']);
+    assert.deepEqual(TRIGGERS['check.yml'], ['pull_request'], 'the dispatch probe rests on check.yml having no workflow_dispatch trigger');
+    assert.ok(!PROBES.some((p) => p.method === 'DELETE'), 'no DELETE probe');
   });
   test('CE-probe-deploy-body: the approve probe names run 1 and asks to reject, so even a wrongly allowed token approves nothing', async () => {
     const r = await run();
     const a = r.calls.find((c) => keyOf(c) === `POST ${R}/actions/runs/1/pending_deployments`);
     assert.deepEqual(a.slice(a.indexOf('-f'), -1), ['-f', 'state=rejected', '-f', 'comment=C-ENV1 probe: changes nothing', '-F', 'environment_ids[]=1']);
-    for (const c of r.calls) if (c !== a) assert.ok(!c.includes('-f') && !c.includes('-F'), `no body on ${keyOf(c)}`);
+    const d = r.calls.find((c) => keyOf(c) === DISPATCH);
+    assert.deepEqual(d.slice(d.indexOf('-f'), -1), ['-f', 'ref=c-env1-probe-no-such-ref'], 'the dispatch names only the missing ref, no inputs');
+    for (const c of r.calls) if (c !== a && c !== d) assert.ok(!c.includes('-f') && !c.includes('-F'), `no body on ${keyOf(c)}`);
   });
   test('CE-reviewer-from-api: the reviewer is the environments\' own, whoever it is', async () => {
     const other = [userReviewer(4321, 'someone-else')];
@@ -201,32 +224,32 @@ describe('C-ENV1 the reviewer\'s login and id appear nowhere at <B>', () => {
     assert.match(r.text, /PASS identity: the required reviewer's login and id appear in no path, file or commit at <B>/);
   });
   test('CE-identity-file-login fails (any case)', async () => {
-    const repo = repoWith({ 'docs/RUNBOOK.md': 'Approved by Reviewer-Account from the phone.\n' }, temps);
+    const repo = repoB({ 'docs/RUNBOOK.md': 'Approved by Reviewer-Account from the phone.\n' });
     await fails({}, /FAIL identity: .*in 1 file \(docs\/RUNBOOK\.md\)/, { repo });
   });
   test('CE-identity-file-id fails', async () => {
-    const repo = repoWith({ 'tools/reviewer.json': `{"reviewerId": ${REVIEWER.id}}\n`, 'a.txt': 'x\n' }, temps);
+    const repo = repoB({ 'tools/reviewer.json': `{"reviewerId": ${REVIEWER.id}}\n`, 'a.txt': 'x\n' });
     await fails({}, /FAIL identity: .*in 1 file \(tools\/reviewer\.json\)/, { repo });
   });
   test('CE-identity-path fails, and the path is printed with the login masked', async () => {
-    const repo = repoWith({ [`notes/${REVIEWER.login}.md`]: 'x\n' }, temps);
+    const repo = repoB({ [`notes/${REVIEWER.login}.md`]: 'x\n' });
     await fails({}, /FAIL identity: .*in 1 path \(notes\/<login>\.md\)/, { repo });
   });
   test('CE-identity-commit-author fails (a GitHub noreply address names both)', async () => {
-    const repo = repoWith({ 'a.txt': 'x\n' }, temps, { author: { name: 'Someone', email: `${REVIEWER.id}+${REVIEWER.login}@users.noreply.github.com` } });
+    const repo = repoB({ 'a.txt': 'x\n' }, { author: { name: 'Someone', email: `${REVIEWER.id}+${REVIEWER.login}@users.noreply.github.com` } });
     const r = await fails({}, /FAIL identity: .*in 1 commit \([0-9a-f]{40}\)/, { repo });
     assert.match(r.text, new RegExp(repo.rev));
   });
   test('CE-identity-commit-message fails', async () => {
-    const repo = repoWith({ 'a.txt': 'x\n' }, temps, { author, message: `merge for ${REVIEWER.login}` });
+    const repo = repoB({ 'a.txt': 'x\n' }, { author, message: `merge for ${REVIEWER.login}` });
     await fails({}, /FAIL identity: .*in 1 commit/, { repo });
   });
   test('CE-identity-at-B-only: a later commit is not <B>\'s concern, <B> is read, not the checkout', async () => {
-    const repo = repoWith({ 'a.txt': 'x\n' }, temps, { later: { 'a.txt': `${REVIEWER.login}\n` } });
+    const repo = repoB({ 'a.txt': 'x\n' }, { later: { 'a.txt': `${REVIEWER.login}\n` } });
     assert.equal((await run({}, { repo })).ok, true);
   });
   test('CE-identity-replace-objects: a refs/replace entry cannot show a clean commit in place of <B>', async () => {
-    const repo = repoWith({ 'docs/RUNBOOK.md': `Approved by ${REVIEWER.login} from the phone.\n` }, temps, { author });
+    const repo = repoB({ 'docs/RUNBOOK.md': `Approved by ${REVIEWER.login} from the phone.\n` }, { author });
     const git = (input, ...a) => {
       const r = spawnSync('git', ['-C', repo.dir, ...a], { input, encoding: 'utf8', env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null', GIT_AUTHOR_NAME: 'test', GIT_AUTHOR_EMAIL: 'test@example.invalid', GIT_COMMITTER_NAME: 'test', GIT_COMMITTER_EMAIL: 'test@example.invalid' } });
       assert.equal(r.status, 0, r.stderr);
@@ -255,8 +278,9 @@ describe('C-ENV1 the reviewer\'s login and id appear nowhere at <B>', () => {
 });
 
 describe('C-ENV1 the six probes of the agents\' token', () => {
-  test('CE-probe-split: four refusals and two secrets lists, each list read only', () => {
-    assert.deepEqual(DENIED.map((p) => p.key), ['admin', 'deploy', 'actions', 'envcreate']);
+  test('CE-probe-split: three refusals, two secrets lists, each list read only, and one dispatch', () => {
+    assert.deepEqual(DENIED.map((p) => p.key), ['admin', 'deploy', 'envcreate']);
+    assert.deepEqual(PROBES.filter((p) => p.expect === 422).map((p) => p.key), ['dispatch']);
     assert.deepEqual(ALLOWED.map((p) => [p.key, p.method]), [['env', 'GET'], ['secrets', 'GET']]);
   });
   for (const pr of ALLOWED) {
@@ -295,12 +319,11 @@ describe('C-ENV1 the six probes of the agents\' token', () => {
     test(`CE-probe-${pr.key}-ratelimit-403: x-ratelimit-remaining 0 fails`, async () => { await fails(at(http(403, PROBE_MESSAGE, '0')), new RegExp(`FAIL probe ${name}: .*x-ratelimit-remaining 0`)); });
     test(`CE-probe-${pr.key}-429 fails`, async () => { await fails(at(http(429, 'API rate limit exceeded')), new RegExp(`FAIL probe ${name}: HTTP 429`)); });
     test(`CE-probe-${pr.key}-other-message fails`, async () => { await fails(at(http(403, 'Must have admin rights to Repository.')), new RegExp(`FAIL probe ${name}: HTTP 403 with message "Must have admin rights`)); });
-    test(`CE-probe-${pr.key}-404-fails`, async () => { await fails(at(http(404, 'Not Found')), new RegExp(`FAIL probe ${name}: HTTP 404`)); });
+    test(`CE-probe-${pr.key}-404-fails`, async () => { await fails(at(http(404, 'Not Found')), new RegExp(`^FAIL probe ${name}: HTTP 404(?: \\(.+\\))?$`, 'm')); }); // a probe without on404 adds nothing
     test(`CE-probe-${pr.key}-2xx fails`, async () => { await fails(at(http(pr.method === 'GET' ? 200 : 204)), new RegExp(`FAIL probe ${name}: HTTP 20[04]`)); });
   }
   test('CE-probe-404-meaning: a 404 on a request for a run or artifact that does not exist says what the token could do', async () => {
     await fails({ probes: { deploy: http(404, 'Not Found') } }, /FAIL probe Deployments \(approve\): HTTP 404 \(the token may be able to approve deployments\)/);
-    await fails({ probes: { actions: http(404, 'Not Found') } }, /FAIL probe Actions write: HTTP 404 \(the token may be able to delete workflow runs and artifacts\)/);
   });
   test('CE-probe-422 fails', async () => { await fails({ probes: { deploy: http(422, 'Validation Failed') } }, /FAIL probe Deployments \(approve\): HTTP 422/); });
   test('CE-probe-ratelimit-missing: no x-ratelimit-remaining fails', async () => { await fails({ probes: { admin: http(403, PROBE_MESSAGE, null) } }, /FAIL probe Administration: .*x-ratelimit-remaining missing/); });
@@ -340,7 +363,105 @@ describe('C-ENV1 the six probes of the agents\' token', () => {
   test('CE-probe-network-error fails', async () => { await fails({ probes: { admin: { stdout: '', stderr: 'error connecting to api.github.com\n', exit: 1 } } }, /FAIL probe Administration: no answer/); });
   test('CE-probe-two-answers fails', async () => {
     const one = http(403, PROBE_MESSAGE).stdout;
-    await fails({ probes: { actions: { stdout: `${one}\r\n\r\n${one}`, exit: 1 } } }, /FAIL probe Actions write: no answer/);
+    await fails({ probes: { dispatch: { stdout: `${one}\r\n\r\n${one}`, exit: 1 } } }, /FAIL probe Actions write \(dispatch\): no answer/);
+  });
+});
+
+describe('C-ENV1 the dispatch probe: Actions write is allowed, and the dispatch can start nothing', () => {
+  const dispatched = (r) => r.calls.map(keyOf).includes(DISPATCH);
+  const at = (answer) => ({ probes: { dispatch: answer } });
+  for (const msg of [NO_REF, NO_TRIGGER]) {
+    test(`CE-dispatch-422 passes on "${msg}", and the line names the message (rollout records which GitHub sends)`, async () => {
+      const r = await run(at(http(422, msg)));
+      assert.equal(r.ok, true, r.text);
+      assert.ok(r.lines.includes(`PASS probe Actions write (dispatch): POST ${R}/actions/workflows/check.yml/dispatches answered HTTP 422 "${msg}"`), r.text);
+    });
+  }
+  test('CE-dispatch-preconditions-first: the two ref reads answer 404 before the POST, and the POST is sent once', async () => {
+    const r = await run();
+    const keys = r.calls.map(keyOf);
+    assert.equal(keys.filter((k) => k === DISPATCH).length, 1);
+    assert.ok(keys.indexOf(HEAD_GET) >= 0 && keys.indexOf(HEAD_GET) < keys.indexOf(DISPATCH), keys.join('\n'));
+    assert.ok(keys.indexOf(TAG_GET) >= 0 && keys.indexOf(TAG_GET) < keys.indexOf(DISPATCH), keys.join('\n'));
+  });
+  test('CE-dispatch-403 fails: the token cannot dispatch (Actions write missing)', async () => {
+    await fails(at(http(403, PROBE_MESSAGE)), /^FAIL probe Actions write \(dispatch\): the token cannot dispatch \(Actions write missing\)$/m);
+  });
+  test('CE-dispatch-403-other-message fails', async () => {
+    const r = await fails(at(http(403, 'Must have admin rights to Repository.')), /^FAIL probe Actions write \(dispatch\): HTTP 403 with message "Must have admin rights/m);
+    assert.doesNotMatch(r.text, /Actions write missing/);
+  });
+  test('CE-dispatch-2xx fails loudly: a dispatch went through, with an ALARM first and nothing passed', async () => {
+    for (const status of [200, 201, 204]) {
+      const r = await fails(at(http(status, null, '4999', '')), new RegExp(`^FAIL probe Actions write \\(dispatch\\): HTTP ${status}: a dispatch went through`, 'm'));
+      assert.match(r.lines[0], /^ALARM: a dispatch of check\.yml went through in eve-cyno\/plugins/);
+      assert.equal(r.alarms.length, 1);
+      assert.equal(r.alarms[0], r.lines[0]);
+    }
+  });
+  test('CE-dispatch-422-unknown-message fails: only the two known refusals pass', async () => {
+    for (const msg of ['Validation Failed', 'Unexpected inputs provided: ["x"]', `${NO_REF} `, 'no ref found for: c-env1-probe-no-such-ref', 'No ref found for: main']) {
+      await fails(at(http(422, msg)), /^FAIL probe Actions write \(dispatch\): HTTP 422 with message "/m);
+    }
+    await fails(at(http(422, null, '4999', '<html></html>')), /^FAIL probe Actions write \(dispatch\): HTTP 422 with message \(none\)/m);
+  });
+  test('CE-dispatch-other-status fails (404, 429, 5xx, no answer)', async () => {
+    await fails(at(http(404, 'Not Found')), /^FAIL probe Actions write \(dispatch\): HTTP 404$/m);
+    await fails(at(http(429, 'API rate limit exceeded')), /^FAIL probe Actions write \(dispatch\): HTTP 429$/m);
+    await fails(at(http(502, 'Server Error')), /^FAIL probe Actions write \(dispatch\): HTTP 502$/m);
+    await fails(at({ stdout: '', stderr: 'error connecting to api.github.com\n', exit: 1 }), /^FAIL probe Actions write \(dispatch\): no answer/m);
+  });
+  test('CE-dispatch-no-answer-hint: a dispatch with no answer may have been sent; the line says where to look', async () => {
+    await fails(at({ stdout: '', stderr: 'error connecting to api.github.com\n', exit: 1 }),
+      /^FAIL probe Actions write \(dispatch\): no answer \(.*\); it may have been sent; check Actions for a check\.yml run on c-env1-probe-no-such-ref$/m);
+    const r = await fails({ probes: { admin: { stdout: '', stderr: 'error connecting to api.github.com\n', exit: 1 } } }, /^FAIL probe Administration: no answer \([^)]*\)$/m);
+    assert.doesNotMatch(r.text, /^FAIL probe Administration: .*may have been sent/m, 'a GET sends nothing');
+  });
+  test('CE-rev-guard: <B> not 40 lower-case hex (HEAD, upper case) is never given to git; no dispatch is sent', async () => {
+    for (const rev of ['HEAD', good.rev.toUpperCase(), `${good.rev}\n`]) {
+      const r = await fails({}, /^FAIL identity: the commit .* is not 40 lower-case hex$/m, { rev });
+      assert.match(r.text, /^FAIL probe Actions write \(dispatch\): \.github\/workflows\/check\.yml could not be read at <B>$/m);
+      assert.ok(!dispatched(r), `no POST (${JSON.stringify(rev)})`);
+    }
+  });
+  test('CE-dispatch-ref-exists fails and sends no POST: a branch or a tag of that name would let the dispatch start a run', async () => {
+    const found = http(200, null, '4999', JSON.stringify({ ref: `refs/heads/${PROBE_REF}`, object: { sha: 'a'.repeat(40), type: 'commit' } }));
+    const a = await fails({ headGet: found }, /^FAIL probe Actions write \(dispatch\): the branch c-env1-probe-no-such-ref exists \(HTTP 200\); delete it, so the dispatch names a ref that does not exist$/m);
+    const b = await fails({ tagGet: found }, /^FAIL probe Actions write \(dispatch\): the tag c-env1-probe-no-such-ref exists \(HTTP 200\); delete it, so the dispatch names a ref that does not exist$/m);
+    for (const r of [a, b]) assert.ok(!dispatched(r), 'no POST');
+  });
+  test('CE-dispatch-ref-unconfirmed fails and sends no POST: anything but 404 on a ref read', async () => {
+    const cases = [
+      [{ headGet: http(403, PROBE_MESSAGE) }, /could not confirm that the branch c-env1-probe-no-such-ref does not exist \(HTTP 403; expected 404\)/],
+      [{ headGet: http(502, 'Server Error') }, /could not confirm that the branch c-env1-probe-no-such-ref does not exist \(HTTP 502; expected 404\)/],
+      [{ tagGet: { stdout: '', stderr: 'error connecting to api.github.com\n', exit: 1 } }, /could not confirm that the tag c-env1-probe-no-such-ref does not exist \(no answer/],
+      [{ tagGet: http(409, 'Git Repository is empty.') }, /could not confirm that the tag c-env1-probe-no-such-ref does not exist \(HTTP 409; expected 404\)/],
+    ];
+    for (const [o, re] of cases) assert.ok(!dispatched(await fails(o, re)), 'no POST');
+  });
+  test('CE-dispatch-trigger fails and sends no POST: check.yml at <B> must have pull_request as its only trigger', async () => {
+    const mutants = [
+      ['workflow_dispatch added', CHECK_YML.replace(CHECK_ON, `${CHECK_ON}  workflow_dispatch:\n`), 'pull_request, workflow_dispatch'],
+      ['a flow list', CHECK_YML.replace(CHECK_ON, 'on: [pull_request, workflow_dispatch]\n'), 'pull_request, workflow_dispatch'],
+      ['workflow_dispatch only', CHECK_YML.replace(CHECK_ON, 'on: workflow_dispatch\n'), 'workflow_dispatch'],
+      ['push added', CHECK_YML.replace(CHECK_ON, `${CHECK_ON}  push:\n`), 'pull_request, push'],
+      ['no trigger', CHECK_YML.replace(CHECK_ON, ''), 'none'],
+    ];
+    for (const [what, text, got] of mutants) {
+      assert.notEqual(text, CHECK_YML, what);
+      const r = await fails({}, new RegExp(`^FAIL probe Actions write \\(dispatch\\): \\.github/workflows/check\\.yml at <B> has the triggers ${got}, expected exactly pull_request`, 'm'), { repo: repoB({ [CHECK_PATH]: text }) });
+      assert.ok(!dispatched(r), `no POST (${what})`);
+    }
+  });
+  test('CE-dispatch-workflow-unreadable fails and sends no POST: missing, outside the YAML subset, not UTF-8, or not at <B>', async () => {
+    const cases = [
+      [repoWith({ 'README.md': 'x\n' }, temps), /\.github\/workflows\/check\.yml could not be read at <B>/],
+      [repoB({ [CHECK_PATH]: CHECK_YML.replace(CHECK_ON, 'on:\n\tpull_request:\n') }), /\.github\/workflows\/check\.yml at <B> is not readable as a workflow \(line \d+: a tab\)/],
+      [repoB({ [CHECK_PATH]: Buffer.concat([Buffer.from(CHECK_YML), Buffer.from([0xff, 0x0a])]) }), /\.github\/workflows\/check\.yml at <B> is not valid UTF-8/],
+      // <B> has the trigger; the checkout (a later commit) does not: <B> is read, not the checkout.
+      [repoB({ [CHECK_PATH]: CHECK_YML.replace(CHECK_ON, `${CHECK_ON}  workflow_dispatch:\n`) }, { later: { [CHECK_PATH]: CHECK_YML } }), /at <B> has the triggers pull_request, workflow_dispatch/],
+    ];
+    for (const [repo, re] of cases) assert.ok(!dispatched(await fails({}, re, { repo })), 'no POST');
   });
 });
 

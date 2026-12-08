@@ -213,7 +213,7 @@ async function getLive(url, max, pace, timeoutMs = I.INDEX_TIMEOUT_MS) {
  * True when a failed read (fetchCapped's `why`) says what is served: HTTP 404, or more bytes than the cap. Any other failure (another
  * status such as 429 or 503, a network error, a time-out, a redirect, a transfer that broke off) says nothing about the index.
  */
-const servedAnswer = (why) => why === 'HTTP 404' || /^more than \d+ bytes$/.test(why);
+export const servedAnswer = (why) => why === 'HTTP 404' || /^more than \d+ bytes$/.test(why);
 
 /**
  * The index served under `prefix` now, read as the app reads it: {status: 'missing'} (the head answers 404), {status: 'unreadable',

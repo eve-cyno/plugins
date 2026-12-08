@@ -6,7 +6,7 @@
 //   node tools/publish/upload.mjs --resign --in <folder> [--summary <file>]                                        (resign.yml)
 // For tests only: --prefix <URL> (a local server), --key <pub>... (target production: instead of the pinned index keys),
 // --archive-cache <dir> (archives by SHA-256, read before an author's URL), --tree <dir> (resign only: main's tree instead of this
-// repository's checkout).
+// repository's checkout). In GitHub Actions (GITHUB_ACTIONS=true) each of them is a usage error.
 //
 // <folder> holds the run's artifacts: index.json, index.json.minisig, catalog/<sha256>.json, archives.json and, for target test, the
 // run's throwaway public key test.pub. Steps, in this order:
@@ -73,7 +73,7 @@ const R2 = 'recovery R2 (docs/RUNBOOK.md): the coordinator confirms it with inde
 const USAGE = [
   'usage: node tools/publish/upload.mjs --target production|test --repair true|false --in <folder> [--summary <file>]',
   '       node tools/publish/upload.mjs --resign --in <folder> [--summary <file>]',
-  '       tests only: [--prefix <URL>] [--key <pub>...] [--archive-cache <dir>] [--tree <dir>] (--tree with --resign only)',
+  '       tests only: [--prefix <URL>] [--key <pub>...] [--archive-cache <dir>] [--tree <dir>] (--tree with --resign only; none in GitHub Actions)',
 ].join('\n');
 const usage = (why) => { if (why) console.error(printableLine(why)); console.error(USAGE); process.exit(2); };
 
@@ -85,6 +85,11 @@ try {
       prefix: { type: 'string' }, key: { type: 'string', multiple: true }, 'archive-cache': { type: 'string' }, tree: { type: 'string' } },
   }).values;
 } catch (e) { usage(e.message); }
+// In GitHub Actions the flags for tests are refused whatever the workflow passes: --key would verify a production head with another
+// key (a test run's throwaway key), --prefix would choose the mirror and the object keys written, --archive-cache and --tree other
+// inputs. C-WF13 pins upload's run line; this holds when a workflow change gets past it.
+const TEST_FLAGS = ['prefix', 'key', 'archive-cache', 'tree'].filter((k) => a[k] !== undefined);
+if (process.env.GITHUB_ACTIONS === 'true' && TEST_FLAGS.length) usage(`${TEST_FLAGS.map((k) => `--${k}`).join(', ')}: for tests only, refused in GitHub Actions`);
 const resign = a.resign === true;
 if (resign && (a.target !== undefined || a.repair !== undefined)) usage('--resign takes no --target and no --repair');
 if (!resign && a.tree !== undefined) usage('--tree: the resign form only');

@@ -47,7 +47,8 @@ if (keyed.why) { R.fail('input', keyed.why); end(1, 'LIVE NOT VERIFIED'); }
 
 const dir = path.join(work, 'live');
 const d = await downloadServed({ prefix: P, dir });
-if (!d.ok) { R.fail('read', `the live index cannot be read back: ${d.why}`); end(1, 'LIVE NOT VERIFIED'); }
+// FAIL unreadable: the read says nothing about the index (tools/verify-run.mjs reports it as an ERROR); FAIL read: what is served is wrong.
+if (!d.ok) { R.fail(d.unreadable ? 'unreadable' : 'read', `the live index cannot be read back: ${d.why}`); end(1, 'LIVE NOT VERIFIED'); }
 R.note(`read ${P}: index.json, index.json.minisig, ${d.catalogName} and ${d.archives.length} archives (paced)`);
 for (const name of ['index.json', 'index.json.minisig']) {
   const cc = d.served[name].cacheControl;

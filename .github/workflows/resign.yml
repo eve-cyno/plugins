@@ -1,16 +1,18 @@
 # Re-signs the live plugin index before its head expires (docs/RUNBOOK.md, "Re-sign"). Same catalog, new generated time, 60 days.
 # - A weekly schedule only asks: check reads the live head and says whether a re-sign is needed (the head is 30 days old or more, or
 #   fewer than 30 days remain before it expires). The signature still needs the required reviewer's approval of index and of mirror,
-#   each after the runbook's "Before every index and mirror approval".
+#   one each, asked at the same time (upload needs only head), each after the runbook's "Before every index and mirror approval".
 # - resign.yml never repairs: head verifies the live head with the pinned keys first and fails with a pointer to recovery R2
 #   (publish.yml with repair) when it does not verify, or when there is none.
 # - Same rules as publish.yml: one commit per run (github.sha; head fails unless it is still the head of main), no re-runs (the
 #   first step of every job fails on any attempt but the first), workflow-level concurrency index-sign shared with publish.yml.
 # - sign is publish.yml's sign job, step for step (static test C-WF7): artifact in, signature out, only the public keys folder
 #   checked out, no repository code, no Node, npm or AWS CLI.
-# - upload (environment mirror) writes only the signature and the head, each with a compare-and-swap on the live ETag.
+# - upload (environment mirror) writes only the signature and the head, each with a compare-and-swap on the live ETag. It no longer
+#   needs sign: its step "Wait for the signature" (tools/publish/wait-sign.mjs, right after Set up Node, before npm ci and every
+#   download) fails the job unless this run's sign job succeeded, waiting up to 30 minutes of the job's 60 (C-WF13).
 # - tools/build-index.mjs comes with plan task 1.7, tools/publish/ with task 2.4; the calls below are their command lines.
-#   tools/test/workflows.test.mjs checks the rules above on this file (C-WF1 to C-WF12).
+#   tools/test/workflows.test.mjs checks the rules above on this file (C-WF1 to C-WF13).
 name: resign
 
 on:
@@ -301,13 +303,15 @@ jobs:
           retention-days: 90
 
   upload:
-    needs: [head, sign]
+    needs: head
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     environment: mirror
     permissions:
       contents: read
+      actions: read
     env:
+      TARGET: production
       HEAD_SHA256: ${{ needs.head.outputs.head_sha256 }}
     steps:
       - name: Refuse a re-run
@@ -324,6 +328,11 @@ jobs:
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24.15.0
+
+      - name: Wait for the signature
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node tools/publish/wait-sign.mjs --run-id "$GITHUB_RUN_ID" --target "$TARGET" --timeout-min 30
 
       - name: Install the pinned dependencies
         run: npm ci --ignore-scripts

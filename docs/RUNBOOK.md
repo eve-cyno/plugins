@@ -2,26 +2,35 @@
 
 How the index at `plugins.eve-cyno.dev` is published, re-signed, revoked and repaired, and what must be true before anyone approves a
 run. The workflows are `.github/workflows/publish.yml`, `resign.yml` and `check.yml`; `tools/lib/wfrules.mjs` holds their
-rules (C-WF1 to C-WF12; `tools/test/workflows.test.mjs` tests them).
+rules (C-WF1 to C-WF13; `tools/test/workflows.test.mjs` tests them).
+
+One flow, per release: the coordinator merges a project pull request on `AUTO-MERGE ALLOWED` (any other pull request on the
+owner's "merge"), dispatches the run, and hands the owner its approval message with two links; the owner opens both and approves
+`index` and `mirror` in one dialog on his phone; after the run the coordinator runs `tools/verify-run.mjs` and moves the trusted
+worktree. "What the owner still does" (near the end) lists his part in one place.
 
 Roles:
 
-- **The owner** (his own GitHub account) decides every merge, dispatches runs, and is the **only required reviewer** of the environments `index`
-  and `mirror`. He reviews every merge: no pull request is merged before he has said "merge" for its head commit (all 40 hex
-  digits of it, "Publishing" step 1.4a), an entries-only
-  one included (owner ruling of 2026-11-19); the coordinator then makes the local merge and the push
-  of "Publishing" step 1, and `tools/merge-scope.mjs` decides how much of the pull request he reads first. `merge-scope` does not look for the owner's own
-  login or numeric id, which `tools/check-envs.mjs` refuses anywhere in the history or tree (step 1.5a); before he says "merge" the
-  owner or the coordinator also greps the pull request (commit messages, authors, every changed file) for that identity. He approves only from
-  GitHub Mobile, after the steps in "Before every index and mirror approval".
+- **The owner** (his own GitHub account) is the **only required reviewer** of the environments `index` and `mirror`, and approves
+  only from GitHub Mobile, after the steps in "Before every index and mirror approval"; the coordinator's approval message carries
+  the two links he opens first (step 5). He decides every merge that `tools/auto-merge.mjs` does not allow: a third-party entry, a
+  tool, workflow, `package*.json` or schema change, a revocation, and every other `OWNER MERGE` verdict. Such a pull request is
+  merged only after he has said "merge" for its head commit (all 40 hex digits of it, "Publishing" step 1.4a); the coordinator then
+  makes the local merge and the push of "Publishing" step 1, and `tools/merge-scope.mjs` decides how much of the pull request he
+  reads first. `merge-scope` does not look for the owner's own login or numeric id, which `tools/check-envs.mjs` refuses anywhere in
+  the history or tree (step 1.5a); before he says "merge" the owner or the coordinator also greps the pull request (commit messages,
+  authors, every changed file) for that identity.
 - **The coordinator** (an agent) runs `tools/check-envs.mjs`, `tools/approved-base.mjs`, `tools/merge-scope.mjs`,
-  `tools/check-workflows.mjs` and local verifications, always from the trusted worktree (below), and hands their output to the owner.
-  It never merges a pull request the owner has not said "merge" for, whatever the tools print. It sets secrets only with the
-  commands of "Secrets and variables", which move each value on stdin and print none. It never approves a deployment, never
-  dispatches `publish.yml` with `target: production`, and never reads a secret's value.
-- **Agents** work with the agents' token (below). It cannot approve a deployment, dispatch a run, change an environment's protection
-  rules, or delete runs or artifacts. It can write secrets and environment variables (owner decision 2026-11-18; "One account" names
-  what that allows). Agents push over SSH.
+  `tools/auto-merge.mjs`, `tools/check-workflows.mjs`, `tools/wasm-check.mjs`, `tools/verify-run.mjs` and local verifications,
+  always from the trusted worktree (below), and hands their output to the owner. It merges a pull request without the owner's
+  "merge" only when `tools/auto-merge.mjs` printed `AUTO-MERGE ALLOWED` for that head ("Publishing", step 1.4b), and never one the
+  tool sent to the owner, whatever else the tools print. It dispatches `publish.yml` (both targets) and `resign.yml`, announcing
+  each run to the owner with its run id and the tools' output. After a run it runs `tools/verify-run.mjs` and, on `VERIFIED`, moves
+  the trusted worktree to the run's commit (below). It sets secrets only with the commands of "Secrets and variables", which move
+  each value on stdin and print none. It never approves a deployment and never reads a secret's value.
+- **Agents** work with the agents' token (below). It cannot approve a deployment or change an environment's protection rules. It
+  can dispatch, cancel and re-run runs and delete runs, logs and artifacts (Actions write, "The agents' token"), and it can write
+  secrets and environment variables (owner decision 2026-11-18; "One account" names what both allow). Agents push over SSH.
 
 **Threat model.** The gates of this runbook defend against a pull request's author, anyone who can push to a pull request branch,
 and the author of a desktop commit that is not on desktop `main`. Trusted: the coordinator's workstation, its environment, git
@@ -43,11 +52,15 @@ first production run whose `sign` and `upload` succeeded, `<X>`, the commit the 
 which comes before the first merge and the first tool run). The
 commands are written for a shell in `<checkout>`: `node ../eve-cyno-plugins-trusted/tools/...` runs the trusted copy, and the
 checkout under review is only ever named as `--repo-dir`, `--dir` or `--repo`, never run. The worktree has its own
-`npm ci --ignore-scripts` and is never edited. It moves only to a commit the owner has read: never to the commit under review while
+`npm ci --ignore-scripts` and is never edited. **No npm command ever runs in `<checkout>`** (the working checkout where merges
+happen). The tools import `ajv` and `semver` from the `node_modules` beside them, which git ignores, so neither `rev-parse HEAD`
+nor `status --porcelain` proves those packages: only an `npm ci --ignore-scripts` from a lock the owner read does. An npm command
+in `<checkout>` installs or runs what the commit checked out there names (its lock file, its scripts), a commit under review
+included. `npm ci` runs only in the trusted worktree (with `--ignore-scripts`, after the owner read the lock) and in throwaway worktrees
+of this repository, on the workstation, such as the one a change is made and tested in. It moves only to a commit the owner has read: never to the commit under review while
 he reads it (the vendor check of "Owner steps before the first production publish", step 0.2, reads that commit's tree from the
-unmoved worktree). To set it up at `<X>`, to move it to a later commit read in full once the coordinator has recorded the owner's `read in full` message (step 4
-of "Before every index and mirror approval"), and to move it after each production run whose `sign` and `upload` succeeded and
-whose head the Discord head log shows (that run's commit is the next `<A>`):
+unmoved worktree). To set it up at `<X>`, and to move it to a later commit read in full once the coordinator has recorded the
+owner's `read in full` message (step 4 of "Before every index and mirror approval"):
 
 ```
 git -C <checkout> worktree add --detach ../eve-cyno-plugins-trusted <X>   # once
@@ -56,6 +69,19 @@ git -C ../eve-cyno-plugins-trusted checkout -q --detach <commit>          # each
 git -C ../eve-cyno-plugins-trusted rev-parse HEAD                         # must print that commit
 git -C ../eve-cyno-plugins-trusted status --porcelain                     # must print nothing
 ```
+
+After each production run, the coordinator moves the worktree itself, with no step of the owner, and only on a pass of the
+trusted copy of `tools/verify-run.mjs` ("Publishing", step 4): the run is a `publish.yml` or `resign.yml` run on `main`, attempt
+1, with `index` and `mirror` approved and `sign`, `upload` and `verify` succeeded; no later run has a non-skipped `upload`; the
+worktree's commit `<T>` is an ancestor of the run's commit `<B>`; the live head verifies and was generated after the run started;
+the live catalog equals `<B>`'s tree; `verify-live --target production` exits 0 with the same `generated`; and the ledger
+`~/.local/state/eve-cyno/plugins-verified.tsv` takes a new line. The tool runs none of the moves: it prints them
+(`Move the trusted worktree to <B> (docs/RUNBOOK.md); this tool runs none of these:`), and the coordinator runs exactly those
+lines: `checkout -q --detach <B>`, then, only if it printed `package-lock.json changed in <T>...<B>`, `(cd <w> && npm ci
+--ignore-scripts)` once the owner has read `package.json` and the lock there (a `package*.json` change is never an auto-merge, so
+he read it before he said "merge"), then `rev-parse HEAD` (must print `<B>`) and
+`status --porcelain` (must print nothing). `<B>` is the next `<A>`. The tool does not prove `node_modules`: the worktree's own
+`npm ci --ignore-scripts`, after the owner read the lock, does.
 
 **Hard rule.** No private key, passphrase or token is ever put in an argument list, an output, a file an agent writes, a log or a
 message. The commands of "Secrets and variables" move each value on stdin only. This is a rule of conduct, not a barrier: "One
@@ -106,8 +132,8 @@ delete`; its `sign.yml` has no `index` purpose any more and `release-sign.sh` re
 
 Both `index` and `mirror` have exactly these settings (created by the coordinator on 2026-11-18):
 
-- **Required reviewers:** one, the owner's own account. **Prevent self-review:** off (`prevent_self_review: false`): the owner both
-  dispatches and approves, so with it on GitHub would refuse every approval ("One account" below says what guards instead).
+- **Required reviewers:** one, the owner's own account. **Prevent self-review:** off (`prevent_self_review: false`): the owner's account both
+  dispatches (the agents' token is his fine-grained token) and approves, so with it on GitHub would refuse every approval ("One account" below says what guards instead).
 - **Allow administrators to bypass configured protection rules:** off (`can_admins_bypass: false`).
 - **Deployment branches and tags:** selected branches, one rule: the branch `main` (not a tag).
 - No wait timer and no custom protection rule (`tools/check-envs.mjs` fails on any rule type other than the reviewer and branch rules).
@@ -134,7 +160,8 @@ The owner decided on 2026-11-18 that his own account is the only reviewer; there
 - **Why "Prevent self-review" stays off, and what guards instead.** With one account as dispatcher and approver it would block every
   run. The safeguards are: (1) the agents' token cannot approve or change the protection rules (the probes of
   `tools/check-envs.mjs`, plus the empirical check after the token switch, below); (2) the reading before every approval, with
-  `tools/approved-base.mjs` and the Discord head log; (3) recovery R2's stop rule for missing artifacts.
+  `tools/approved-base.mjs`, and after every production run `tools/verify-run.mjs` with the ledger
+  `~/.local/state/eve-cyno/plugins-verified.tsv`; (3) recovery R2's stop rule for missing artifacts.
 - **The agents can write secrets, named honestly.** The agents' token holds Secrets and Environments, read and write, for good
   (owner decision 2026-11-18), so the coordinator sets secrets with the scripted commands and the owner never pastes one. So an
   agent can replace a secret's value (the index key and passphrase, the R2 keys) or an environment variable (`R2_ACCOUNT_ID`,
@@ -172,10 +199,18 @@ The owner decided on 2026-11-18 that his own account is the only reviewer; there
 - **The residual, named honestly.** Agents push to `main` over SSH with the owner's key, and the ruleset lets an organization admin
   bypass it. So an agent can push a changed workflow, tool, `package.json` or lock file. Such a workflow can ask for
   `permissions: actions: write` for its own `GITHUB_TOKEN` and delete runs or artifacts, or it can prepare a run that the owner then
-  dispatches and approves under his own identity: GitHub cannot tell the owner's action from an agent's suggestion, and self-review
-  prevention is off. **Only the reading before every approval catches this**: `<A>` from `tools/approved-base.mjs`, the compare view
-  from `<A>` with every change other than the `entries/<id>.json` files and `revoked.json` read, and the Discord head log. Without
-  the owner's approval on his phone such a run still reaches no secret.
+  approves under his own identity: GitHub cannot tell the owner's action from an agent's suggestion, and self-review
+  prevention is off. The agents' token itself holds Actions write (plugins flow, ruling R4, 2026-12-07): with it an agent can
+  dispatch, cancel and force-cancel runs, re-run one (the first step of every job, "Refuse a re-run", fails on any attempt but the first), delete
+  runs, logs and artifacts, disable or enable a workflow, delete caches and approve a fork pull request's run. It still cannot
+  approve a deployment, change Administration or read a secret. What each does: a deleted run only makes `<A>` older, and
+  `tools/approved-base.mjs` then fails closed on the changed range; deleted artifacts block a repair (R2 stops); deleted runs can
+  drop repair candidates, so every ledger line younger than 90 days must name a run among the candidates (R3); a disabled
+  `resign.yml` lets the head age until the uptime alarm (its threshold is not re-checked, "Measurements"); and the owner approves
+  only a run the coordinator announced with its run id and tool output, so he rejects an unexpected pending run. **Only the
+  reading before every approval and the verify-run after it catch the rest**: `<A>` from `tools/approved-base.mjs`, the compare view
+  from `<A>` with every change other than the `entries/<id>.json` files and `revoked.json` read (or ruled by `RANGE`), and the
+  ledger. Without the owner's approval on his phone such a run still reaches no secret.
 - **Not testable**, so the owner's rules: that no agent shell ever gets a GitHub token with more rights than the agents' token (the
   owner's everyday token, which has `admin:org`, can approve deployments and rewrite environments) or a signed-in GitHub session; and
   that the settings were not changed and changed back between two runs of the check.
@@ -188,29 +223,41 @@ The owner decided on 2026-11-18 that his own account is the only reviewer; there
 **Switched on 2026-11-18.** The agents' `gh` login is the owner's fine-grained personal access token:
 
 - **Resource owner:** the organization `eve-cyno` only. **Organization permissions:** none.
-- **Repository permissions:** reads (Metadata, Contents, Actions, Issues), **Pull requests read and write** (owner 2026-11-20: agents open pull requests; every merge stays local as Bythlak on the owner's "merge"), plus **Secrets and Environments, read and
+- **Repository permissions:** reads (Metadata, Contents, Issues), **Pull requests read and write** (owner 2026-11-20: agents open pull requests; every merge stays local as Bythlak, on the owner's "merge" or on `AUTO-MERGE ALLOWED`), **Actions read and write, for good**
+  (plugins flow, ruling R4, 2026-12-07: the coordinator dispatches `publish.yml` and `resign.yml`; the owner's one-time token step
+  is in "What the owner still does"), plus **Secrets and Environments, read and
   write, for good** (owner decision 2026-11-18): the coordinator sets secrets and environment variables with the commands of
   "Secrets and variables", and the permissions are never added for a task and taken away after it.
 - **Variables, read** is needed since 2026-11-19: C-ENV1 lists the repository's and the organization's variables to check that no
   `MINISIGN_*` or `R2_*` is set there, and without that read it fails closed. It also lists the environments and each one's secrets
   and variables other than `index` and `mirror`, with the reads above; a list it cannot read fails closed too.
 - **Off, and checked before every approval:** **Administration** (it creates and changes environments, their reviewers, branch
-  rules and admin bypass), **Deployments write** (it approves or rejects a waiting run) and **Actions write** (it dispatches runs
-  and deletes runs and artifacts). No Workflows permission.
+  rules and admin bypass) and **Deployments write** (it approves or rejects a waiting run). No Workflows permission. Actions
+  write is on, and checked too: the dispatch probe below must reach GitHub's ref check.
 - Git pushes go **over SSH** and need no API permission.
 - The everyday token (classic, with `admin:org`) stays off every agent shell.
 
 The coordinator's first checks with it (2026-11-18, before Secrets and Environments were added): `PATCH repos/eve-cyno/plugins`
 answered 403, and reads work. Those are not yet the full record below.
 
-So the agents' token cannot approve a deployment, change an environment's protection, delete runs or artifacts, or dispatch a run;
-every dispatch, test runs included, is the owner's own. It can replace secret values ("One account" says what that allows).
-`tools/check-envs.mjs` checks the token with six probes; there is no mode without them:
+So the agents' token cannot approve a deployment or change an environment's protection. It can dispatch, cancel and re-run runs
+and delete runs, logs and artifacts, and it can replace secret values ("One account" says what both allow). Every dispatch, test
+runs included, is announced to the owner with its run id. `tools/check-envs.mjs` checks the token with six probes; there is no
+mode without them, and no probe sends a `DELETE` (with Actions write one could succeed):
 
-- **Four must be refused:** exactly HTTP 403 with the message "Resource not accessible by personal access token" and an
+- **Three must be refused:** exactly HTTP 403 with the message "Resource not accessible by personal access token" and an
   `x-ratelimit-remaining` above 0. Anything else fails, a 404 included.
 - **Two must be allowed:** the secrets lists answer HTTP 200 with a list. They show names only, never values, and the check prints
   neither. A refusal there fails too: it means the token is not the one described here.
+- **The dispatch probe** must answer HTTP 422: it asks to dispatch `check.yml` on the ref `c-env1-probe-no-such-ref`, which must
+  never exist as a branch or a tag. Before it, two GETs must show that the ref is neither a branch nor a tag (HTTP 404 each), and
+  `check.yml` at `<B>` must have `pull_request` as its only trigger; otherwise the check fails and sends no dispatch. A 422 with
+  `No ref found for: c-env1-probe-no-such-ref` or `Workflow does not have 'workflow_dispatch' trigger` passes
+  (`PASS probe Actions write (dispatch): POST <endpoint> answered HTTP 422 "<msg>"`); the coordinator records which message GitHub
+  sent ("Measurements"). A 403 means the token lacks Actions write. A 2xx is an `ALARM`: `ALARM: a dispatch of check.yml went
+  through in eve-cyno/plugins on the ref c-env1-probe-no-such-ref, which the reads before it showed missing: the coordinator
+  cancels any check.yml run on c-env1-probe-no-such-ref (Actions, check.yml) and no approval follows until the probe is
+  understood`. So `check.yml` keeps `pull_request` as its only trigger.
 - **The create probe** first checks with a GET that the environment `c-env1-probe-denied` does not exist (HTTP 404), then asks to
   create it; on any other answer to the GET the check fails and sends no request to create it. It is the only probe that could change something. If it is ever allowed, the token has Administration: the check
   fails with an `ALARM` line, first in its output and on stderr, and the owner deletes that environment (Settings, Environments,
@@ -223,10 +270,11 @@ every dispatch, test runs included, is the owner's own. It can replace secret va
 | Environments | `GET repos/eve-cyno/plugins/environments/index/secrets` | 200, a list | 200, a list (2026-11-20, `check-envs.mjs` at `ecb833a`) | 200, the same token: see below |
 | Secrets | `GET repos/eve-cyno/plugins/actions/secrets` | 200, a list | 200, a list (2026-11-20, `check-envs.mjs` at `ecb833a`) | 200, the same token: see below |
 | Deployments (approve) | `POST repos/eve-cyno/plugins/actions/runs/1/pending_deployments` (`state=rejected`, run 1 does not exist here) | 403 | 403 (2026-11-20, `check-envs.mjs` at `ecb833a`) | 403, the same token: see below |
-| Actions write | `DELETE repos/eve-cyno/plugins/actions/artifacts/1` (no such artifact) | 403 | 403 (2026-11-20, `check-envs.mjs` at `ecb833a`) | 403, the same token: see below |
+| Actions write (dispatch) | `POST repos/eve-cyno/plugins/actions/workflows/check.yml/dispatches` (ref `c-env1-probe-no-such-ref`, after two GETs that answer 404) | 422 | UNVERIFIED until the rollout (until then the `DELETE` probe of `ecb833a` answered 403, 2026-11-20) | not sent |
 | Administration (create environment) | `PUT repos/eve-cyno/plugins/environments/c-env1-probe-denied` (after a GET that answers 404) | 403 | 403 (2026-11-20, `check-envs.mjs` at `ecb833a`) | never sent: it would create the environment |
 
-**Measured 2026-11-20.** The owner's own terminal answered exactly as the agents' token (403, 200, 200, 403, 403, each 403 with "Resource not accessible by personal access token"): the workstation's `gh` login is the fine-grained token, and the classic everyday token is not logged in to `gh` on the workstation at all. So the everyday column records that, not the classic token's answers.
+**Measured 2026-11-20.** The owner's own terminal answered exactly as the agents' token (403, 200, 200, 403, 403, each 403 with "Resource not accessible by personal access token"): the workstation's `gh` login is the fine-grained token, and the classic everyday token is not logged in to `gh` on the workstation at all. So the everyday column records that, not the classic token's answers. That measurement was of the earlier five probes, a `DELETE`
+of a missing artifact for Actions write among them; since the plugins flow the probe set is the table's.
 
 The coordinator records the agents' column after the token change, and the owner the everyday column once, with `gh api -i` and
 the same request (never the `PUT`). Whether GitHub checks the permission before it looks up a run or artifact that does not exist
@@ -235,9 +283,10 @@ is not documented: if the agents' token gets a 404 on either of those, that chec
 **Empirical approve check, once after the token switch (coordinator).** The probe above names a run that does not exist; this one
 uses a real run that waits for approval, and is safe because the request asks to reject and a refused request changes nothing. A push
 starts no such run, the first push included: `check.yml` runs on pull requests only, `publish.yml` only when dispatched and
-`resign.yml` on its schedule or when dispatched, so the waiting run comes from the owner's dispatch:
+`resign.yml` on its schedule or when dispatched, so the waiting run comes from a dispatch:
 
-1. The owner dispatches `publish.yml` with `target: test` and lets it wait at the `mirror` approval (do not approve yet).
+1. The coordinator dispatches `publish.yml` with `target: test` (the owner did on 2026-11-19, before the token had Actions write)
+   and the run waits at the `mirror` approval (do not approve yet).
 2. The coordinator, in an agent shell with the agents' token, reads the run id from the run page and the environment id with
    `gh api repos/eve-cyno/plugins/environments/mirror --jq .id`, then sends:
 
@@ -255,9 +304,14 @@ Result: 2026-11-19, on `target: test` run 44491400412 (commit `6925bbf`) waiting
 
 ## Before every index and mirror approval
 
-This comes before **every** approval of `index` or `mirror`: both workflows, both targets (a `target: test` run has a `mirror`
-approval only). The owner (the environments' only reviewer) does the reading in a browser and approves only from GitHub Mobile.
-`<B>` is the run's single commit (`github.sha`, shown on the run page).
+This comes before **every** approval of `index` and `mirror`: both workflows, both targets (a `target: test` run has a `mirror`
+approval only). A production run asks for both at the same time, and the owner approves both in one dialog (step 7), after one
+reading. The coordinator runs steps 1 to 3, its part of step 4 (the vendor check, the record and the move) and step 6, and hands
+over their output; in step 4, a first publish only or a repair after `NOT A FIRST PUBLISH`, the owner reads `<B>` in full and
+says "read in full <B>". The owner opens the two links of step 5 in a browser, reads what `RANGE OWNER` names and, when step 2 printed a `NOTE third-party entries in range`
+line or the range changes `revoked.json`, those entries and the revocations in the run summary and the pull request; he approves
+only from GitHub Mobile. `<B>` is the run's single commit (`github.sha`, shown on the
+run page).
 
 1. **Settings and workflows.** The coordinator has run, for this run, the trusted worktree's tools ("Roles") in a shell in
    `<checkout>`, with the agents' token and `<B>` fetched into `<checkout>`:
@@ -278,29 +332,37 @@ approval only). The owner (the environments' only reviewer) does the reading in 
    `TREE FAIL` has no exception.
    `check-envs.mjs` must print `C-ENV1 PASS` (exit 0). It checks both environments (one required reviewer, the same user on both,
    self-review prevention off, admin bypass off, `main` only, no other rule), that the reviewer's login and id appear in no path,
-   file or commit at `<B>`, and that the six probes of "The agents' token" answer as its table expects: the four refusals exactly
+   file or commit at `<B>`, and that the six probes of "The agents' token" answer as its table expects: the three refusals exactly
    HTTP 403 with the message "Resource not accessible by personal access token" and an `x-ratelimit-remaining` above 0, the two
-   secrets lists HTTP 200.
+   secrets lists HTTP 200, and the dispatch HTTP 422 (its `PASS probe Actions write (dispatch)` line names GitHub's message).
    It lists the six secrets and variables the workflows read, each in its environment with its `updated_at`: compare each date with
    the day the owner or the coordinator set that value ("One account"). It checks the two variables' values without printing them,
    that `index` and `mirror` hold nothing beyond those six (it names an extra one, never its value),
    and that no secret or variable named `MINISIGN_*` or `R2_*` is set at repository or organization level or in any environment
    other than `index` and `mirror` (it prints the other environments' names).
-   Any other answer fails, and no option skips the probes. An `ALARM` line means the check created the environment
-   `c-env1-probe-denied`: no approval until the owner has deleted it and taken Administration off the token. A pass is not proof
+   Any other answer fails, and no option skips the probes. An `ALARM` line about `c-env1-probe-denied` means the check created
+   that environment: no approval until the owner has deleted it and taken Administration off the token. An `ALARM` line about a
+   dispatch of `check.yml` means the dispatch probe went through: the coordinator cancels any `check.yml` run on
+   `c-env1-probe-no-such-ref`, and no approval follows until the probe is understood. A pass is not proof
    that nothing changed between the check and the approval; that rests on the owner's rules above.
 2. **Find `<A>`, the last approved base.** `<A>` is the commit of the newest run of `publish.yml` or `resign.yml`, **other than the
    run under review**, that this repository's own dispatch (`publish.yml`) or dispatch/schedule (`resign.yml`) started (head repository
    `eve-cyno/plugins`) and that has an approval of `index` by the environment's reviewer (the owner) and whose `sign` and `upload` jobs
    both concluded `success`. Not the newest green run: a no-op re-sign ends green at `check`, a scheduled run takes `main`'s head, and
-   a `target: test` run has no `index` approval. The coordinator runs the trusted worktree's copy:
+   a `target: test` run has no `index` approval. The coordinator runs the trusted worktree's copy, from the trusted worktree, which
+   must be clean (a dirty or unreadable one is an `ERROR` before any request):
 
    ```
-   node ../eve-cyno-plugins-trusted/tools/approved-base.mjs --run <run id>
+   node ../eve-cyno-plugins-trusted/tools/approved-base.mjs --run <run id> --repo-dir <checkout>
    ```
 
    It reads the reviewer from environment `index`, and prints `<B>`, one `skip` line per newer run with the reason, `<A>` with its
-   run, the compare status and the compare link. A fork can change `publish.yml` to run on `pull_request` and name its branch `main`. Its
+   run, `A MATCHES TRUSTED HEAD` (`<A>` must be the trusted worktree's commit `<T>`; otherwise, with `--repo-dir`, the recovery
+   below decides before the compare request, and without it `NO APPROVAL`), the compare status and the compare link. With `--repo-dir` it then reads `<A>...<B>` in the checkout and prints a
+   `NOTE third-party entries in range: <ids>` line naming the ids of the changed `entries/<id>.json` files that are not
+   `firstParty: true` at `<B>` (a deleted entry included; only when there is one, and past 50 ids it ends `... (<n> entries in
+   all)`; the owner reads them, step 5), then exactly one `RANGE` line (step 5):
+   `RANGE ENTRIES-ONLY`, `RANGE VENDOR <D>`, `RANGE OWNER <names>` or `RANGE REFUSED vendor+<tool>` (`NO APPROVAL`). A fork can change `publish.yml` to run on `pull_request` and name its branch `main`. Its
    run then has the path and branch of a run of `main`. A run of another head repository is skipped before its approvals and jobs are
    read, and a re-run of one never stops the review. A run of this repository started by another event (a commit on `main` that
    added `on: push`) is never `<A>`, but it is still reviewed: with an approved `index` and a successful `sign` it sets `NOT A
@@ -320,33 +382,75 @@ approval only). The owner (the environments' only reviewer) does the reading in 
    attempt 1, or a later attempt's `sign` or `upload` shown as succeeded), and when an approved run's attempt 1 has no `sign` job
    ("When a run is red", the `Refuse a re-run` row). The tool is a convenience: confirm on `<A>`'s run page that the `index`
    approval shown is your own.
-   The `<A>` it prints must be the trusted worktree's commit (`git -C ../eve-cyno-plugins-trusted rev-parse HEAD`; with `FIRST
-   PUBLISH`, that commit must be `<X>`, the newest `read in full` record). When it is not, stop: either the worktree was
-   not moved after the last approved run (move it once step 3 has confirmed `<A>` against the head log, then start again at step 1), or
-   the head log does not show that run (no approval).
+   The tool checks that the `<A>` it prints is the trusted worktree's commit (`A MATCHES TRUSTED HEAD`); with `FIRST PUBLISH` it
+   prints `TRUSTED HEAD <T>`, and that `<T>` is `<X>`, the newest `read in full` record, stays the owner's check. When `<A>` is not
+   `<T>`, the tool decides by the recovery below: if verify-run would pass for `<A>`, the worktree was not moved after the last
+   approved run (no approval: the coordinator runs `tools/verify-run.mjs` for that run, "Publishing" step 4, moves the worktree on
+   its `VERIFIED` line, then starts again at step 1); otherwise the run is unverified or failed, and only the recovery's cases go on.
+   **Recovery: `<A>` uploaded but is not the trusted worktree's commit.** The worktree moves only on a verify-run PASS, so a run that
+   uploaded but never passes verify-run would block every later publish. With `--repo-dir`, `approved-base.mjs` then:
+   - refuses, always (with or without `--owner-agreed`), when `<T>` is not an ancestor of `<A>` (once, at the rollout of the
+     plugins flow, `--rollout <T>` replaces the recovery: "Once: the rollout of the plugins flow", the rollout bootstrap);
+   - runs verify-run's checks for `<A>` read-only (no ledger line, nothing moved) and prints its verdict as a `verify-run ` line;
+     a verdict that the API or the live index cannot be read is read once more, 30 s later, and the second verdict counts;
+   - refuses when verify-run would pass (run it and move the trusted worktree to `<A>` first);
+   - refuses on a local `ERROR` (the trusted worktree, the ledger, the keys, git in the checkout, verify-live that could not run),
+     with or without `--owner-agreed`: fix it and run again;
+   - goes on, with `A UNVERIFIED <A>`, only when the API or the live index cannot be read for a reason a later read may get past
+     (`ERROR`: a time-out, a network error reading the live index, an HTTP 5xx, a 429, a 403 that names a rate limit, a list that
+     changed while it was read), when `<A>`'s run was cancelled after its upload, or when a newer run's upload started before
+     verify-run ran (option 1). A newer upload counts as started only when its `upload` job's upload step (the step that writes to
+     the mirror) is in progress or ran: a job that is in progress but still in its setup or checkout steps has not started;
+   - stops on every other verdict (a red `verify` job on a completed run, a live head that does not verify with the pinned key or
+     is not the run's, a live catalog that is not `<A>`'s, a replay, a missing `mirror` approval, any other failed read: a 404, a
+     403 that is no rate limit, a `gh` network error with no HTTP status, a redirect, a 403, a 404 or any other status but 2xx, 5xx or 429, or a certificate or TLS
+     error on the live index (verify-run reads it once more without following a redirect to tell these from a passing network error), an answer of
+     another shape, anything unclassified): `NO APPROVAL` with the reason. A newer run whose `upload` is not skipped but has not
+     started, and `<A>`'s own run while it is still running (or cancelled before its `verify` job is listed), stop with "wait for
+     the run": run the tool again once that run has ended. A newer run whose `upload` job ended before its upload step ran (it
+     failed in "Set up job", a checkout or a setup step) is no newer upload: it stops with "the upload never started", and the
+     owner decides (`agree failed <A>`). A stop means the coordinator asks the owner before any new dispatch. The owner
+     reads the verdict line and, to go on from that run, types `agree failed <A 40-hex>` in the coordinator's chat; the coordinator
+     then runs the tool again with `--owner-agreed <A 40-hex>`, which prints `A FAILED <A>`. The flag must name the current `<A>`
+     exactly (else `NO APPROVAL`), covers that run's approval only, is never kept or reused, and changes nothing outside a stop.
+   Going on, the tool prints `T <T>` with `<T>`'s run page (the run on the ledger's newest line, `--ledger`, default
+   `~/.local/state/eve-cyno/plugins-verified.tsv`, read only; a run that cannot be identified is `NO APPROVAL`), still checks
+   `compare <A>...<B>` (`<B>` must descend from `<A>`), and reads the range and the compare view from `<T>`: `<T>...<B>`, with the
+   `NOTE`, the vendor refusal and the first-publish rules as above. In step 3 the ledger's newest line then names `<T>`, not `<A>`.
+   The approval message names why `<A>` is unverified or failed (verify-run's verdict line) and gives two links: `<T>`'s run page and
+   the compare view `<T>...<B>`.
    The agents' token cannot write an approval record or change who may approve, so an approval by the owner's account means the
    owner approved, on his phone.
-3. **Check against the Discord head log.** GitHub's run history can be deleted by a workflow with `actions: write`, and an agent can
-   push such a workflow over SSH ("One account", the residual). So the check also rests on a record outside GitHub and outside the
-   workstation: the uptime Worker of `eve-cyno/infra` (`infra/monitor/uptime-worker.js`, cron every 5 minutes) reads the live head and
-   posts to the project's Discord alert channel, once per change, `Plugin index head changed: generated <iso>, sha256 <64 hex>,
-   expires <iso> (previous: generated <iso>, sha256 <64 hex>)`. The post is prefixed `OLDER ` when the new head's `generated` is older
-   than the last logged one. The channel's history is outside GitHub and outside the workstation, and a webhook can post to it but
-   nobody reads its token from the repository. The owner reads the channel; he keeps no list of his own (owner decision 2026-11-20).
-   The coordinator compares the run summary of `<A>`'s run (its head's `generated` and SHA-256) with the channel.
-   **No approval** when: `<A>` is not the newest head in the channel whose run's `sign` and `upload` both succeeded (the run under
-   review aside; compare `generated` and SHA-256 of the post with the run summary of `<A>`'s run); a run with a successful `upload` is
-   missing from GitHub while its head is in the channel; the channel shows an `OLDER` post that no recovery explains (a repair run, say,
-   "Recovery R2", is the only explanation); or the live head's `generated` (the verified live head, or R2's base) is older than the
-   newest posted one (an older verified head was replayed).
-   What the channel does **not** give: it records live heads, not approvals. A run whose `sign` succeeded but whose `upload` failed never
-   reaches the channel, so for those runs the GitHub run page is the only record ("Known residuals"). Test runs and refused approvals
-   leave no post either.
-   The owner's `read in full` message is not in the channel: for each commit he has read (step 4 below; "Owner steps before the first
-   production publish", step 0) he says "read in full <40 hex>" in his chat with the coordinator, which records it (`work_state` and the
-   handoff of the next run). The 40 hex digits are required: a prefix is not enough, and the coordinator records nothing else.
+3. **Check against the ledger (no replay).** GitHub's run history can be deleted (by a workflow with `actions: write`, or by the
+   agents' token, which holds Actions write: "One account"). Deleting runs only makes `<A>` older, and then `<A>` is not the trusted
+   worktree's commit and step 2 stops. What step 2 cannot see is an older signed head served again. So the coordinator reads the
+   live head with the trusted copy and a new empty folder:
+
+   ```
+   node ../eve-cyno-plugins-trusted/tools/publish/verify-live.mjs --target production --in <new empty folder>
+   ```
+
+   It must end `LIVE VERIFIED <P> generated <iso>`. The coordinator compares that `generated` with the newest line of the ledger
+   `~/.local/state/eve-cyno/plugins-verified.tsv` (the words of verify-run's line `VERIFIED run <id> commit <B> generated <iso>
+   head-sha256 <hex>`, separated by TABs, not spaces; one line per verified production run, written only by `tools/verify-run.mjs`,
+   "Publishing" step 4), and that line's commit with `<A>`.
+   **No approval** when: the live `generated` is older than the ledger's newest (an older verified head was replayed); the live
+   `generated` is on no ledger line (until it is understood); or the ledger's newest line does not name `<A>`'s commit. In the
+   recovery of step 2 (`A UNVERIFIED <A>` or `A FAILED <A>`) the live head is `<A>`'s or a newer run's and was never verified, so
+   the last two rules read instead: the ledger's newest line must name `<T>`'s commit, and the live `generated` must be newer than
+   that line's and at or after the `run_started_at` of `<A>`'s run (else no approval: a replay); `approved-base.mjs` prints both
+   floors on its `LIVE FLOOR` line and stops when `<A>`'s run names no `run_started_at`. The approval message names that
+   `generated` as unverified, beside verify-run's verdict line. The normal path is unchanged. Before the
+   ledger's first line (written by the first verify-run after the rollout, with `--first`), the live `generated` must equal the one
+   in the run summary of `<A>`'s run. The ledger is on the workstation and agent-writable ("Known residuals"). The Discord head log
+   of the uptime Worker stays as a notice, not a gate: only a repair run is checked against it (step 6).
+   The owner's `read in full` message is recorded by the coordinator: for each commit he has read (step 4 below; "Owner steps before
+   the first production publish", step 0) he says "read in full <40 hex>" in his chat with the coordinator, which records it
+   (`work_state` and the handoff of the next run). The 40 hex digits are required: a prefix is not enough, and the coordinator records
+   nothing else.
 4. **First publish only** (the tool says `FIRST PUBLISH`, there is no `<A>`): allowed only while no run of the
-   GitHub history or the head log has a successful `sign` (a signed head may have gone live, as recovery R2 counts it). After such a run, a run that calls itself a
+   GitHub history has a successful `sign` (a signed head may have gone live, as recovery R2 counts it) and the ledger
+   `~/.local/state/eve-cyno/plugins-verified.tsv` has no line. After such a run, or with a ledger line, a run that calls itself a
    first publish means **no approval**. When GitHub shows such a run but none with a successful `upload`, the tool says `NOT A FIRST
    PUBLISH`: then only a repair run (`repair: true`, step 6) may be approved, read as this step says, since there is no `<A>`
    (once that run is 90 days old, not even that: "Recovery R2", a dead end at 90 days). In place of `<A>`, the base is `<X>`, the
@@ -358,36 +462,70 @@ approval only). The owner (the environments' only reviewer) does the reading in 
    (still at `<X>`) and hands over its output; then you read `vendor/` against that output and say "read in full <B>" (all 40 hex) to the coordinator.
    Only then does the coordinator move the worktree to `<B>` ("Roles"), and steps 1 and 2 run again from it. For a first publish
    this reading is step 5.
-5. **Check the direction, then read the change** (after `FIRST PUBLISH`, step 4 is this step). The compare status of `<A>` to
-   `<B>` must be `ahead` or `identical`; `behind` or `diverged` means **no approval**. Then read
-   `https://github.com/eve-cyno/plugins/compare/<A>...<B>`: **every change other than the `entries/<id>.json` files and
-   `revoked.json`** (anything else in `entries/` too, such as a `.gitattributes`; workflows, tools,
-   vendor, `package.json`, `package-lock.json`, any `.npmrc`, schemas, docs), because `npm ci` in `build` and `upload` runs what the
-   manifest and lock file name, with the `mirror` secrets in `upload`. Read the
-   entries and revocations in the summary and the pull request. Anything unexpected: no approval.
-   A change under `vendor/` (generated code, not read line by line) is read as step 0 of "Owner steps before the first
-   production publish" reads it, with `<B>` in place of `<Y>` and the worktree left at `<A>`: first every other change of the
-   compare view, then the coordinator runs the vendor check of step 0.2 for `<B>` and hands over its output, then you read
-   `vendor/` against it as step 0.3 says. A failed check, or a desktop commit you do not accept: no approval.
+5. **Check the direction, open the two links, then read what the range needs** (after `FIRST PUBLISH`, step 4 is this step).
+   The compare status of `<A>` to `<B>` must be `ahead` or `identical`; `behind` or `diverged` means **no approval**. The
+   coordinator's approval message carries the run id, the output of steps 1 to 4 (the `RANGE` line of step 2 included) and two
+   links, and the owner opens both on every release, whatever the `RANGE` line says (ruling R7): `<A>`'s run page
+   (`https://github.com/eve-cyno/plugins/actions/runs/<run of A>`: his own `index` approval, at commit `<A>`) and the file list of
+   `https://github.com/eve-cyno/plugins/compare/<A>...<B>`. The tools' output is agent output; these two pages are his own check
+   that `<A>` is a run he approved and that the range holds what the `RANGE` line says. In the recovery of step 2 (`A UNVERIFIED`
+   or `A FAILED`) the two links are `<T>`'s run page and the compare view `<T>...<B>`, and every `<A>...<B>` in this step reads
+   `<T>...<B>`: the tool reads the range from `<T>`.
+   In the rollout bootstrap (`ROLLOUT <A> <T>`, once, "Once: the rollout of the plugins flow") the two links are `<A>`'s run
+   page and the compare view `<T>...<B>`, with one line that `<T>` is the merge the owner read in full; every `<A>...<B>` in
+   this step reads `<T>...<B>`.
+   **Third-party entries and revocations, whatever the `RANGE` line.** When step 2 printed `NOTE third-party entries in range:
+   <ids>`, or the file list shows `revoked.json`, the owner reads each entry the `NOTE` names and every revocation in the range in
+   the run summary (what `build` publishes from them) and in the pull request that merged each of them; anything unexpected: no
+   approval. A `NOTE` that ends `... (<n> entries in all)` names fewer ids than it counts: he reads every entry in the file list
+   that is not `firstParty: true` at `<B>`. Then, by the `RANGE` line:
+   - `RANGE ENTRIES-ONLY`: the file list shows only `entries/<id>.json` files and `revoked.json`. With no `NOTE` line and
+     `revoked.json` unchanged, nothing more to read: only first-party entries changed, checked at their merge ("Publishing",
+     step 1).
+   - `RANGE VENDOR <D>`: those files and `vendor/eve-cyno-host/` only. The coordinator runs the vendor check of step 0.2 of "Owner
+     steps before the first production publish" for `<B>` from the unmoved worktree (at `<A>`, or `<T>` in the recovery and the
+     rollout bootstrap) and hands over its output. A `PASS` (`<D>` on desktop `main`, no difference from a fresh make) needs no
+     vendor reading (ruling R5); a failed check: no approval.
+   - `RANGE OWNER <names>`: read `https://github.com/eve-cyno/plugins/compare/<A>...<B>`: **every change other than the
+     `entries/<id>.json` files and `revoked.json`** (anything else in `entries/` too, such as a `.gitattributes`; workflows, tools,
+     vendor, `package.json`, `package-lock.json`, any `.npmrc`, schemas, docs), because `npm ci` in `build` and `upload` runs what
+     the manifest and lock file name, with the `mirror` secrets in `upload`. A change under `vendor/` (generated code, not read line
+     by line) is read against the vendor check of step 0.2, run for `<B>` from the unmoved worktree, as step 0.3 says.
+   - `RANGE REFUSED vendor+<tool>`: no approval (below).
+
+   A file list that differs from the `RANGE` line, or anything unexpected: no approval.
    When `<A>...<B>` changes `vendor/` and also `tools/vendor-host.mjs`, `tools/base-tree.mjs`, `tools/lib/basetree.mjs` or
-   `tools/lib/gitsafe.mjs`: no approval, whatever the check prints (step 0.2); the tool change must first reach `<A>` through an
+   `tools/lib/gitsafe.mjs`: no approval, whatever the check prints (step 0.2); the tool change must first reach the start of the range
+   (`<A>`, or `<T>` in the recovery of step 2) through an
    approved run whose `sign` and `upload` succeeded, and the `vendor/` change comes in a later run. Merge order: the tool change
    merges first and is published first (approved, `sign` and `upload` succeeded); a pull request holding both is never merged. Once both are on `main`, no run can be approved
    (a run at `main`'s head builds, but the check refuses it; a build refuses a run at the in-between commit), so the way out is a revert of the `vendor/` change through a pull request.
-6. **Repair runs only** (`repair: true`): the coordinator hands over the output of a local
+6. **Repair runs only** (`repair: true`, ruling R3): the coordinator hands over the output of a local
    `node ../eve-cyno-plugins-trusted/vendor/eve-cyno-host/scripts/index-verify.mjs --live --archives` (not paced: it reads every archive without a pause) that shows the live index
    failing to verify. Read in the run
-   summary which candidate runs gave the base and where the floor came from; check each named run on its own page and against the head log
-   (a run that signed but did not upload is on its run page only): every run younger than 90 days with a successful `sign` must be
-   among the candidates, and one missing means no approval.
+   summary which candidate runs gave the base and where the floor came from, and check each named run on its own page. The
+   coordinator checks that every ledger line younger than 90 days names a run among the candidates. The owner checks the candidates
+   against the Discord head log: the uptime Worker of `eve-cyno/infra` (`infra/monitor/uptime-worker.js`, cron every 5 minutes)
+   reads the live head and posts to the project's Discord alert channel, once per change, `Plugin index head changed: generated
+   <iso>, sha256 <64 hex>, expires <iso> (previous: generated <iso>, sha256 <64 hex>)`, prefixed `OLDER ` when the new head's
+   `generated` is older than the last logged one; the channel is outside GitHub and outside the workstation. A run that signed but
+   did not upload is on its run page only. Every run younger than 90 days with a successful `sign` must be among the candidates, and
+   one missing (from the ledger, the channel or the run history) means no approval; so does an `OLDER` post that no recovery
+   explains.
    The word REPAIR in the run name and summary is printed by workflow code, so trust it only after steps 2 and 5 showed that code
    unchanged or read.
-7. Only then approve. The run summary is a convenience; it never replaces steps 1 to 5 (and 6 for a repair).
-
-**At the `mirror` approval of the same run**, repeat steps 1, 2, 3, 5 and (for a repair) 6 with the same `<B>`. `<A>` excludes the run
-under review, so it is the same `<A>`; read the change again with the `upload` job's code in mind (it runs with the `mirror` secrets).
-After `FIRST PUBLISH`, `<B>` is by then the newest `read in full` record, so step 4 has nothing left to read; read `<B>` again with the
-`upload` job in mind. For a `target: test` run, this is the first and only reading (with `FIRST PUBLISH`, step 4 included).
+7. **Only then approve, once.** A production run asks for `index` (job `sign`) and `mirror` (job `upload`) at the same time; the
+   owner selects both in the one review dialog of GitHub Mobile and approves them together. This one reading covers both jobs: the
+   same `<A>`, `<B>` and code, read with the `upload` job in mind too (it runs with the `mirror` secrets). `upload` waits in
+   `tools/publish/wait-sign.mjs` until `sign` (or `sign-test`) of the same run succeeded, and prints `SIGNED sign` or `SIGNED
+   sign-test`; otherwise it ends `NOT SIGNED <job> <conclusion|none|timeout|error>` and uploads nothing. A `target: test` run
+   asks for `mirror` only (`sign-test` has no environment). The run summary is a convenience; it never replaces steps 1 to 5 (and 6
+   for a repair). Approve only a run that the coordinator announced with its run id and this output; an unexpected pending run is
+   rejected.
+   - **Only `index` approved** (the dialog left `mirror` out): `upload` stays pending and the run holds the `index-sign` group. The
+     coordinator asks the owner, then cancels the run; a new run is dispatched.
+   - **`index` still pending after `upload` ended** (`NOT SIGNED`, cancelled, timed out): reject `index`. A late approval would
+     sign a head that was never uploaded.
 
 ## Owner steps before the first production publish
 
@@ -400,10 +538,11 @@ below. O1 is the owner's alone.
   installs GitHub Mobile on his phone, signs in with 2FA and turns on its push notifications; he approves only there. He sets the
   Claude in Chrome extension's site permission for `github.com` to blocked. Then he writes the confirmation in "One account" above.
 - **O2, the agents' token** (done 2026-11-18). The owner made the fine-grained token of "The agents' token" (organization
-  `eve-cyno` only; reads, plus Secrets and Environments read and write for good; no Administration, Deployments write or Actions
-  write) the agents' `gh` login and keeps the everyday token off every agent shell; agents push over SSH. Still open: the
-  coordinator runs `tools/check-envs.mjs` (four refusals 403, two secrets lists 200) and fills in the probe table (the owner gives the
-  everyday column). The empirical approve check is done (2026-11-19, recorded in "The agents' token": HTTP 403).
+  `eve-cyno` only; reads, plus Secrets and Environments read and write for good; no Administration or Deployments write) the
+  agents' `gh` login and keeps the everyday token off every agent shell; agents push over SSH. Actions read and write is added once,
+  for good, by the token step of "What the owner still does" (ruling R4, 2026-12-07). The coordinator runs `tools/check-envs.mjs`
+  (three refusals 403, two secrets lists 200, the dispatch 422) and fills in the probe table (the owner gives the everyday column).
+  The empirical approve check is done (2026-11-19, recorded in "The agents' token": HTTP 403).
 - **O3, the secrets** (done 2026-11-18). The index key and its passphrase, the R2 keys and the two variables were set with the
   commands of "Secrets and variables": the index key from the encrypted backup on stdin, the R2 keys typed by the owner into a
   password dialog. Nobody pasted a value into a web page, a chat or a terminal.
@@ -413,34 +552,36 @@ below. O1 is the owner's alone.
    ../eve-cyno-plugins-trusted <X>`). Before he reads, the owner compares the 40-hex `<X>` the coordinator printed with the head of `main` on github.com
    (`https://github.com/eve-cyno/plugins/commits/main`); for a later commit `<Y>` (read as `<B>` at an approval), with the commit its run
    page shows, not `main`'s head, which may have moved on; any difference: no "read in full". Then the owner reads `<X>` in full, in this order. The same order reads a later commit `<Y>`
-   in full ("Before every index and mirror approval", step 4), with `<Y>` in place of `<X>` and the compare view from the newest
-   `read in full` commit in place of every file:
+   in full ("Before every index and mirror approval", step 4), with `<Y>` in place of `<X>` and the compare view from `<T>`, the
+   unmoved trusted worktree's HEAD (the newest `read in full` commit, or `<A>`), in place of every file:
    1. The owner reads every file at `<X>` (`https://github.com/eve-cyno/plugins/tree/<X>`) other than the `entries/<id>.json`
       files, `revoked.json` and `vendor/`: tools, workflows, `package.json`, `package-lock.json`, any `.npmrc`, schemas, docs. For
-      `<Y>`: the compare status of the newest `read in full` commit to `<Y>` is `ahead` or `identical`, and he reads every such
-      change of `https://github.com/eve-cyno/plugins/compare/<that commit>...<Y>`.
-   2. **The vendor check.** The worktree does not move: for `<Y>` it stays at the commit whose code the owner read last (the
+      `<Y>`: the compare status of `<T>` to `<Y>` is `ahead` or `identical`, and he reads every such change of
+      `https://github.com/eve-cyno/plugins/compare/<T>...<Y>`.
+   2. **The vendor check.** The worktree does not move: for `<Y>` it stays at `<T>`, the commit whose code the owner read last (the
       newest `read in full` commit, or `<A>`), and the commit under review is only read, as a tree written into a new empty folder
-      `<T>` outside every repository. The coordinator reads the desktop commit `<D>` that `<T>/vendor/eve-cyno-host/MANIFEST.json`
-      names (`desktop.commit`, 40 hex; read as data, nothing of `<T>` runs), and runs in `<checkout>`:
+      `<tree>` outside every repository. The coordinator reads the desktop commit `<D>` that `<tree>/vendor/eve-cyno-host/MANIFEST.json`
+      names (`desktop.commit`, 40 hex; read as data, nothing of `<tree>` runs), and runs in a shell in `<checkout>`. npm never
+      runs in `<checkout>`: the first line is a subshell that enters the trusted worktree, and `npm ci` runs there:
 
       ```
       (cd ../eve-cyno-plugins-trusted && npm ci --ignore-scripts)    # for <X> only, once
-      node ../eve-cyno-plugins-trusted/tools/base-tree.mjs --rev <X or Y> --out <T> --repo <checkout>
+      node ../eve-cyno-plugins-trusted/tools/base-tree.mjs --rev <X or Y> --out <tree> --repo <checkout>
       git -C <desktop checkout> fetch origin main
-      node ../eve-cyno-plugins-trusted/tools/vendor-host.mjs --check --from <desktop checkout> --rev <D> --root <T>
+      node ../eve-cyno-plugins-trusted/tools/vendor-host.mjs --check --from <desktop checkout> --rev <D> --root <tree>
       ```
 
       and hands over the output of the last command. It first confirms that `<D>` is on desktop `main` (an ancestor of
       `refs/remotes/origin/main` of the desktop checkout, or that commit), and otherwise stops with `FAIL desktop <D> is not on
       desktop main` before it exports or builds anything: the make runs the desktop's own `npm ci` and build scripts at `<D>`,
-      which only desktop `main` vouches for. Then it compares `<T>`'s `vendor/eve-cyno-host` with a fresh make, file by file.
+      which only desktop `main` vouches for. Then it compares `<tree>`'s `vendor/eve-cyno-host` with a fresh make, file by file.
       `base-tree.mjs` and this check load no vendored module; no other tool runs from the worktree until the owner has read
       `vendor/`. For `<Y>`, a change to `tools/vendor-host.mjs`, `tools/base-tree.mjs`, `tools/lib/basetree.mjs` or `tools/lib/gitsafe.mjs`
       lands in a commit range with no `vendor/` change: the owner reads it in full and the worktree moves to it; only then does a
       `vendor/` change follow, checked by the moved worktree's tools. A range that holds both means no `read in full` record.
    3. The owner reads `vendor/` against that output: the check passes (`<D>` is on desktop `main`, and no difference from a fresh
-      make), and `<D>` is a desktop commit he accepts. Any doubt, or a failed check: no "read in full" (for `<X>`, the coordinator removes
+      make; ruling R5: being on desktop `main` is the acceptance, and at an approval a `RANGE VENDOR` with a `PASS` needs no vendor
+      reading, step 5). Any doubt, or a failed check: no "read in full" (for `<X>`, the coordinator removes
       the worktree).
    4. He says "read in full <X>" (all 40 hex) in his chat with the coordinator, which records it ("Before every index and mirror
       approval", step 3). Until the first production run whose `sign` and `upload` succeeded, the newest such record names the
@@ -464,10 +605,14 @@ below. O1 is the owner's alone.
    | `actions/download-artifact` | `v8.0.2` | `9000827ccba6bdab643e8b6fd33ac0654aef8333` | 2026-10-07 |
 
    A new pin is read the same way and changes every `uses:` line of that action in one commit; the owner reads it in the compare
-   view like any other workflow change.
+   view like any other workflow change. C-WF13 pins the whole `upload` job of `publish.yml` and `resign.yml` in
+   `tools/lib/wfrules.mjs`, so the same commit also changes: for a new `actions/checkout`, `actions/setup-node` or
+   `actions/download-artifact` pin, `UPLOAD_ACTIONS` and the hashes in `UPLOAD_STEPS`; for any edit to the `upload` job or to a
+   job's `env`, `UPLOAD_JOB`, `UPLOAD_STEPS` and `JOB_ENVS` as the edit needs; for a new Node version, `UPLOAD_NODE`. Otherwise
+   `check-workflows.mjs` fails (`WORKFLOWS FAIL`), and no run can be approved.
 6. **Vendor.** The vendored host is re-made from the current desktop `main` that holds the index scripts' new options, and
    `npm test` and `node tools/vendor-host.mjs --check --from <desktop checkout> --rev <that commit>` pass
-   in the checkout that holds the change (the coordinator's gate on its own change, not a reading; the check fails on a desktop
+   in the throwaway worktree that holds the change, never in `<checkout>` ("Roles") (the coordinator's gate on its own change, not a reading; the check fails on a desktop
    commit that is not on desktop `main`). The owner reads the new `vendor/` against the vendor check of step 0.2, run from the
    unmoved trusted worktree, in the order of step 0 (or of step 4 or 5 of "Before every index and mirror approval").
 7. **Free tier.** The R2 free-tier table (storage, Class A, Class B headroom) in the infra repository's hosting runbook holds the
@@ -481,15 +626,37 @@ below. O1 is the owner's alone.
 
 ## First test publish (Phase 2 proof)
 
-After step 0 of the owner steps (the trusted worktree), the owner dispatches `publish.yml` with `target: test`. `build` uses the prefix `https://plugins.eve-cyno.dev/test/v1/`, `sign-test`
+After step 0 of the owner steps (the trusted worktree), the coordinator dispatches `publish.yml` with `target: test` and
+announces it. `build` uses the prefix `https://plugins.eve-cyno.dev/test/v1/`, `sign-test`
 (no environment) signs with a throwaway key made in the run, and `upload` writes under `test/v1/` after the owner's `mirror`
 approval (steps above). The app never reads `test/v1/`. Record from this run, in "Measurements" below: whether a run waiting for
 approval holds the `index-sign` group, and how long a pending approval stays open.
 
+Before any `target: test` dispatch, the coordinator runs `tools/verify-run.mjs` ("Publishing", step 4) for the newest production
+run if it has not passed yet: a later run with an `upload` that was not skipped, a test run's included, makes verify-run fail
+closed for it. The next production publish then goes on from the trusted worktree's commit with `A UNVERIFIED <A>` (the recovery
+of "Before every index and mirror approval", step 2: a newer upload), and only a later production run can be verified and move
+the trusted worktree.
+
+The rollout is exempt (step 6 of "Once: the rollout of the plugins flow" in "What the owner still does"): there the newest
+production run is `<A>`, run with the old workflows, and no verify-run can pass for it. Without `--first` verify-run stops with
+`ERROR: ledger ... does not exist`, since no ledger exists yet; with `--first` it fails, at the latest at its ancestry check, since
+the trusted HEAD `<M>` is not an ancestor of `<A>` (`<A>` is an ancestor of `<M>`). The coordinator dispatches the proof run
+without it, and the next production publish goes on with `ROLLOUT <A> <T>` (the rollout bootstrap), not with `A UNVERIFIED`.
+
+**The proof run after the one-approval change** (step 6 of the rollout in "What the owner still does", after steps 1 to 5 there:
+the pull request merged, the trusted worktree moved to its merge commit, the token step done and `check-envs.mjs` passed): the
+coordinator dispatches `gh workflow run publish.yml --repo
+eve-cyno/plugins --ref main -f target=test`, and the owner approves `mirror`. The coordinator then reads in the `upload` log the
+`SIGNED sign-test` line of `tools/publish/wait-sign.mjs` and the green `verify` job. This run proves, for "Measurements", that
+`upload` downloads the `signature` artifact of `sign-test`, a job outside its `needs`, and that the jobs list names each job's
+`run_attempt`.
+
 ## Publishing
 
 1. Merge the entry pull requests locally on `main` and push them, one pull request at a time, only after the owner has said "merge"
-   for that pull request's head commit ("Roles"), and merge only the commits the checks ran on. `<checkout>` is the coordinator's
+   for that pull request's head commit ("Roles"), or after `tools/auto-merge.mjs` printed `AUTO-MERGE ALLOWED` for that head
+   (step 4b), and merge only the commits the checks ran on. `<checkout>` is the coordinator's
    checkout where the merge happens, and the shell's folder; every `node` command runs the trusted worktree's copy
    (`node ../eve-cyno-plugins-trusted/tools/...`, "Roles"), never `<checkout>`'s. For pull request `<n>`:
    1. Read its head commit `<H>`: `gh pr view <n> --repo eve-cyno/plugins --json headRefOid --jq .headRefOid`.
@@ -563,7 +730,41 @@ approval holds the `index-sign` group, and how long a pending approval stays ope
       can make two with the same first 12 digits (48 bits, about 2^24 hashes), show the owner one and have the other merged. A
       "merge" counts only for the handoff it answers: every start again at step 1, for whatever reason and even with the same
       `<H>`, needs a new handoff of this step and a new "merge"; the coordinator never reuses an earlier one. No merge without
-      his "merge", an entries-only pull request included; nothing here merges on a tool's answer.
+      his "merge" unless `tools/auto-merge.mjs` printed AUTO-MERGE ALLOWED for that head.
+
+      **4b, auto-merge, for a pull request the project opened.** Before the handoff of step 4a, the coordinator runs, after steps
+      1 to 4:
+
+      ```
+      node ../eve-cyno-plugins-trusted/tools/auto-merge.mjs --pr <n> --repo-dir <checkout> --head <H> [--desktop-dir <desktop checkout>] [--wasm-comments]
+      ```
+
+      (`--desktop-dir` for a `vendor/` change, the vendor check; `--wasm-comments` when a version sets `wasm: true` and its
+      `WASM-CHECK` comment is posted, "First-party WebAssembly" below; `--archive-cache <dir>` and `--mirror-url <prefix>|none` go
+      to `check.mjs review` unchanged). Its first output line is `TRUSTED HEAD <T>`, and `<T>` must be the trusted worktree's
+      HEAD: the coordinator compares it with `git -C ../eve-cyno-plugins-trusted rev-parse HEAD` (all 40 hex digits) and, when they
+      differ, treats the run as an `ERROR` whatever its last line says. The tool itself refuses (`ERROR`) a `--repo-dir` that is
+      the trusted worktree itself and a `<T>` that is not an ancestor of `main` in `<checkout>`. The guard is running the trusted
+      worktree's path (`node ../eve-cyno-plugins-trusted/tools/auto-merge.mjs`, never `<checkout>`'s copy); the `TRUSTED HEAD`
+      comparison catches a run of another checkout or another commit. It never merges, pushes, fetches or comments. It allows a merge only when all of these
+      hold: the pull request is open, into `main`, at head `<H>`, from `eve-cyno/plugins`, and its author is the required reviewer
+      of environment `index` (the project account, compared in memory, never printed); `FETCH_HEAD` is `<H>` and `main` is
+      `origin/main` (`<B>`); the scope is `ENTRIES-ONLY`, or `VENDOR-ONLY` on `<B>` itself with no desktop downgrade and a passing
+      vendor check of `<H>`'s tree; no entry is removed, every changed entry is `firstParty` at `<H>` and at the merge base (and
+      the same at `<B>`), `revoked.json` is unchanged, the version rules pass, `source` and `provenance` are unchanged, and a
+      first-party description keeps its disclaimer; the `checks` job of the newest check run succeeded on `<B>`; the review
+      classes, recomputed by the trusted `check.mjs review` on the trees of `<B>` and `<H>`, are only `new`, `first-party`,
+      `maintenance` (vendor-only) and `wasm` (with `--wasm-comments` and a `WASM-CHECK PASS` comment of the project account for
+      each flagged version); and the owner's login and id are written nowhere in `<H>`. Its last line, and what the coordinator
+      does:
+      - `AUTO-MERGE ALLOWED <H> onto <B> (ENTRIES-ONLY|VENDOR-ONLY)` (exit 0): no handoff and no "merge"; the coordinator goes on
+        with step 5 and step 5a exactly as written (the merge, its parents, the `pull/<n>/merge` tree, `merge-scope --read`, the
+        identity check), and any failure there resets as written. A head that moves afterwards needs a new run of this tool.
+      - `OWNER MERGE <reason>; <reason>...` (exit 3): the owner's path of step 4a, unchanged, with this line in the handoff: he
+        reads and says "merge" with the 40 hex digits, or not. Every third-party entry, every change to `tools/`, the workflows,
+        `package*.json` or the schemas, every revocation and every pull request the project did not open ends here.
+      - `ERROR: <one line>` (exit 1) or a usage line (exit 2): no merge; the cause is fixed and the run starts again at step 1. An
+        `ERROR` never turns into an owner merge by itself.
    5. Merge `<H>` with a merge commit (`git merge --no-ff <H>`), then confirm `git rev-parse HEAD^1` is `<B>` and
       `git rev-parse HEAD^2` is `<H>`. Then `git fetch origin pull/<n>/merge`: `git rev-parse FETCH_HEAD` must still be `<M>`, and
       `git rev-parse HEAD^{tree}` must equal `git rev-parse FETCH_HEAD^{tree}`: the merged files are the files the jobs checked.
@@ -588,24 +789,87 @@ approval holds the `index-sign` group, and how long a pending approval stays ope
       runs in full and needs `gh` with the agents' token in its environment (it reads both environments) and the commit in
       `<checkout>`. Any `FAIL identity` line: `git reset --hard <B>`, do not push, and the author rewords or removes the text.
    6. Push `main` (`git push origin main`). The next pull request's run checked the old `main`, so step 4 sends it round again.
-2. Before the dispatch, `git rev-parse origin/main` must be the merge commit of the last step 1.5. The owner dispatches
-   `publish.yml` with `target: production` (`lift` empty unless a revocation is being lifted; `repair` false), and
-   `gh run list --repo eve-cyno/plugins --workflow publish.yml --limit 1 --json headSha` must name that commit.
-3. `build` checks against the live base and prints the head's bytes and SHA-256 in the summary. Approve `index` only after the steps
-   above; then `mirror`, after them again.
-4. After the run, the coordinator reads the outcome of `sign` and `upload` on the run page and finds the new head in the Discord
-   head log (it appears within about 5 minutes of a successful `upload`; none after a failed `upload`).
+2. Before the dispatch, `git rev-parse origin/main` must be the merge commit of the last step 1.5. The coordinator dispatches
+   `publish.yml` with `target: production` (`gh workflow run publish.yml --repo eve-cyno/plugins --ref main -f target=production`;
+   `lift` empty unless a revocation is being lifted; `repair` false), and
+   `gh run list --repo eve-cyno/plugins --workflow publish.yml --limit 1 --json databaseId,headSha` must name that commit. The
+   coordinator announces the run id with the output of the steps of "Before every index and mirror approval"; a dispatch is not
+   an approval, and the owner rejects any pending run nobody announced.
+3. `build` checks against the live base and prints the head's bytes and SHA-256 in the summary. The owner approves once, after the
+   steps above: `index` and `mirror` in one dialog (step 7 there). The `upload` log then shows `SIGNED sign` (`SIGNED sign-test`
+   on a test run) before it uploads anything. The coordinator records the time from the tap to that line ("Measurements").
+4. After the run, the coordinator runs, from the trusted worktree:
+
+   ```
+   node ../eve-cyno-plugins-trusted/tools/verify-run.mjs --run <id> --repo-dir <checkout> --ledger ~/.local/state/eve-cyno/plugins-verified.tsv [--first]
+   ```
+
+   (`--first` only while the ledger does not exist: it creates it; with a ledger it is refused.) It checks, all of them: the run is
+   a `publish.yml` or `resign.yml` run of this repository on `main`, attempt 1, with `index` and `mirror` approved by the reviewer
+   and `sign`, `upload` and `verify` succeeded; no run listed as created after it has an `upload` job that was not skipped (a test
+   run counts too: then verify the next production run instead); the trusted worktree's HEAD is an ancestor of the run's commit
+   `<B>`; the live head verifies with the pinned keys and its `generated` is at or after the run started; the live catalog is the
+   one `<B>`'s tree builds; `tools/publish/verify-live.mjs` exits 0 with the same `generated` (it reads every archive of the live
+   catalog, at most 50 requests per 10 s); and the ledger's newest line is older. Its result:
+   - `VERIFIED run <id> commit <B> generated <iso> head-sha256 <hex>` (exit 0): it appended that line to the ledger, its words separated by TABs, and printed
+     the move commands of "Roles" for `<B>` (with `npm ci --ignore-scripts` when `package-lock.json` changed), without running
+     them. The coordinator moves the trusted worktree to `<B>` with them; `<B>` is the new `<A>`.
+   - `FAIL: <reason>` or `ERROR: <reason>` (exit 1): the trusted worktree stays where it is and the ledger gets no line. The
+     coordinator reads the reason against "When a run is red"; nothing is approved until it is understood.
 
 Every run has one commit (`github.sha`); `build` fails if that commit is no longer the head of `main`. **No run is ever re-run**, not
 even its failed jobs: the first step of every job fails on any attempt but the first. Dispatch a new run.
+
+`tools/publish/upload.mjs` refuses its test flags in a workflow run: with `GITHUB_ACTIONS` set to `true`, `--prefix`, `--key`,
+`--archive-cache` or `--tree` ends it with `<flags>: for tests only, refused in GitHub Actions`, so an edited step cannot point the
+upload at another prefix or key.
+
+### First-party WebAssembly
+
+For a pull request the project opened, whose review class `wasm` names a version of a `firstParty` entry, the coordinator checks R2
+and R3 (step 4a) with a tool in place of the owner's reading (ruling R6). Every other `wasm` version, third-party ones above all,
+keeps the owner's reading of step 4a.
+
+1. The coordinator downloads the version's archive into a new empty folder and builds every `.wasm` file from the public `source`
+   the entry names, at the version's tag, following that repository's README, in another new empty folder, under the memory and
+   CPU cap; each built file at the same relative path as in the archive.
+2. It runs, from the trusted worktree:
+
+   ```
+   node ../eve-cyno-plugins-trusted/tools/wasm-check.mjs --archive <zip> --built <dir> --entry <entries/id.json> --version <v> [--out <file.md>]
+   ```
+
+   The last line is the verdict, labelled with `<id>@<version>` (`<id>` is the entry's own, or the entry
+   file's name without `.json` when the entry names no valid id):
+   - `WASM-CHECK PASS <id>@<version> sha256 <sha>` (exit 0);
+   - `WASM-CHECK FAIL <id>@<version>: <reasons>` (exit 1);
+   - `NOT FIRST PARTY <id>@<version>: the owner reads R2 and R3` (exit 1): step 4a's reading, as written;
+   - `ERROR: <id>@<version>: the --out file could not be written` or `ERROR: <id>@<version>: wasm-check failed` (exit 1).
+
+   With `--out`, only the verdict line goes to stdout; the file holds the whole markdown.
+3. It posts the output only as a file, with `gh pr comment <n> --repo eve-cyno/plugins --body-file <out>` (`<out>`: the `--out`
+   file; whether the agents' token may comment is UNVERIFIED, "Measurements"), then runs step 4b with `--wasm-comments`. Only the
+   last non-empty line of a comment counts. `tools/auto-merge.mjs` reads, per flagged version, the newest verdict line of the
+   project account's comments that names that `<id>@<version>` (`WASM-CHECK PASS`, `WASM-CHECK FAIL`, `NOT FIRST PARTY` or
+   `ERROR:`), and passes the class only when it is the `PASS` line with the version's archive SHA-256: a newer non-`PASS` verdict
+   withdraws an older `PASS`. Any other verdict sends the pull request to the owner (`OWNER MERGE`), who reads R2 and R3 as in
+   step 4a.
+
+What it does not prove (the tool's header has the full list): that `--built` came from the named source; the coordinator's own
+build is the only provenance. R3 is a text heuristic that guards our own code against mistakes, not against an obfuscating or
+hostile author. Its `with (` rule can FAIL on prose in a script; that sends the release to the owner, never past him. A Worker
+created from a non-literal URL is listed as a note, not a FAIL, and that is acceptable only while the plugin CSP of the desktop
+host sets no `worker-src`.
 
 ## Re-sign
 
 - `resign.yml` runs every Monday at 06:17 UTC and can be dispatched. The schedule is an exception to the EVE-Cyno rule that workflows
   are manual-only, for `eve-cyno/plugins` only, approved by the owner on 2026-11-18. Its `check` job reads the live head and ends the run (green, no
   approval asked) unless the head is 30 days old or more, or fewer than 30 days remain before it expires. Otherwise `head` makes a new
-  head with the same catalog and a new `generated` (60 days), and `sign` and `upload` need the owner's approvals of `index` and
-  `mirror`, each after the steps above.
+  head with the same catalog and a new `generated` (60 days), and `sign` and `upload` need the owner's one approval of `index` and
+  `mirror`, in one dialog, after the steps above; `upload` waits up to 30 minutes for `sign` (`wait-sign`). A dispatched re-sign is
+  started by the coordinator (`gh workflow run resign.yml --repo eve-cyno/plugins --ref main`) and announced like a publish run;
+  after it, step 4 of "Publishing" (`verify-run`) as for a publish.
 - Until the first production publish the scheduled Monday run is red: there is no live head, and `check` refuses a missing head (HTTP 404)
   because a re-sign never makes a first publish or repairs. That is expected before the first publish. The code stays as it is: after a
   publish, a missing head must stay red. The first publish ends it.
@@ -616,8 +880,9 @@ even its failed jobs: the first step of every job fails on any attempt but the f
   back fresh and apps would drop the revocations it lacks. If `main` was not published yet, dispatch `publish.yml`; if it was, the
   live head is a replay: treat it as a security event before anything else.
 - GitHub disables scheduled workflows in a public repository after 60 days without repository activity, and a re-sign makes no
-  commit. The uptime alarm posts to Discord `#deploy-log` when fewer than 21 days remain. Then the owner re-enables the workflow
-  (Actions tab, `resign`, "Enable workflow") and dispatches it.
+  commit. The uptime alarm posts to Discord `#deploy-log` when fewer than 21 days remain (not re-checked, "Measurements"). Then
+  the coordinator re-enables the workflow (`gh workflow enable resign.yml --repo eve-cyno/plugins`, Actions write) and dispatches
+  it; the owner approves it as above.
 
 ## Revocation
 
@@ -625,9 +890,10 @@ even its failed jobs: the first step of every job fails on any attempt but the f
 2. The owner, or a maintainer acting for him, opens a pull request `revoke <id> <versions>` with the entry in `revoked.json`; check C15
    reads it.
 3. The owner says "merge" with the 40-hex `<H>` of the pull request, as for every index pull request ("Roles"), and the coordinator merges
-   it locally at once, as in "Publishing" step 1 (the merged commits are the ones `check.yml` ran on). The owner dispatches
-   `publish.yml` (`target: production`); the owner approves `index` and then
-   `mirror`, each after the steps above. The summary's "revocations added" line is a convenience.
+   it locally at once, as in "Publishing" step 1 (the merged commits are the ones `check.yml` ran on; a revocation is always
+   `OWNER MERGE`, never auto-merged). The coordinator dispatches `publish.yml` (`target: production`) and announces it; the owner
+   approves `index` and `mirror` once, in one dialog, after the steps above. Then "Publishing" step 4. The summary's
+   "revocations added" line is a convenience. A bad first-party version is revoked, never only unlisted (POLICY.md).
 4. Apps apply it at their next check (at most 4 hours) or next start; a revoked plugin is disabled at once with a notice and keeps its
    data. The archive stays in the mirror.
 
@@ -653,10 +919,13 @@ success is a 404 whatever `cf-cache-status` says) are in the infrastructure runb
 
 | Where | What it means | What to do |
 |---|---|---|
-| `Refuse a re-run` step | someone re-ran the run | nothing was built, signed or uploaded by this attempt; dispatch a new run. The re-run itself needs no recovery: `approved-base.mjs` and the repair base read the jobs of every attempt and judge attempt 1, and skip the run when it has no `index` approval and its attempt 1 did not sign. Only when they stop with an ERROR at that run (attempt 1 not readable from its jobs list, a later attempt's `sign` or `upload` shown as succeeded, or attempt 1 signed with no `index` approval listed) does the owner read each of its attempts on the run page against the Discord head log, and find `<A>` (or, for a repair, the candidates) by hand while that run is newer than `<A>` |
+| `Refuse a re-run` step | someone re-ran the run | nothing was built, signed or uploaded by this attempt; dispatch a new run. The re-run itself needs no recovery: `approved-base.mjs` and the repair base read the jobs of every attempt and judge attempt 1, and skip the run when it has no `index` approval and its attempt 1 did not sign. Only when they stop with an ERROR at that run (attempt 1 not readable from its jobs list, a later attempt's `sign` or `upload` shown as succeeded, or attempt 1 signed with no `index` approval listed) does the owner read each of its attempts on the run page, and the coordinator compare them with the ledger (`~/.local/state/eve-cyno/plugins-verified.tsv`: the runs `verify-run` passed), to find `<A>` (or, for a repair, the candidates, checked as in step 6 of "Before every index and mirror approval") by hand while that run is newer than `<A>` |
+| `upload`, `NOT SIGNED <job> <conclusion\|none\|timeout\|error>` (step "Wait for the signature") | `sign` (or `sign-test`) did not succeed, or was still waiting when the wait ran out (45 minutes in `publish.yml`, 30 in `resign.yml`) | nothing was uploaded. **Never re-run**: dispatch a new run, and the owner approves it after the steps of "Before every index and mirror approval" |
+| the run waits with only `index` approved | the owner's dialog approved `index` and left `mirror`: `sign` runs, `upload` stays pending and the run holds the `index-sign` group | the coordinator asks the owner, then cancels the run (`gh run cancel <id> --repo eve-cyno/plugins`); a new run follows |
+| `index` still pending after `upload` ended | `upload` ended (`NOT SIGNED sign timeout`, or cancelled) while the `index` approval is still open | the owner rejects `index`: a late approval would sign a head that is never uploaded |
 | `build` or `head` | a check failed, or the commit is no longer `main`'s head | read the summary; fix through a pull request; dispatch a new run |
 | `sign` | the key, passphrase, head checks or signature verification failed | nothing left the job but the error; set the `index` secrets again with the command of "Secrets and variables" and check the head; dispatch a new run |
-| `build` or `upload`, `LIVE UNVERIFIED: catalog/<sha256>.json: HTTP 404` | the head and signature verify, but the catalog they name is gone | recovery R2: the coordinator confirms with `node ../eve-cyno-plugins-trusted/vendor/eve-cyno-host/scripts/index-verify.mjs --live --archives` (not paced: it reads every archive without a pause), then the owner dispatches `publish.yml` with `repair: true` |
+| `build` or `upload`, `LIVE UNVERIFIED: catalog/<sha256>.json: HTTP 404` | the head and signature verify, but the catalog they name is gone | recovery R2: the coordinator confirms with `node ../eve-cyno-plugins-trusted/vendor/eve-cyno-host/scripts/index-verify.mjs --live --archives` (not paced: it reads every archive without a pause), then the coordinator dispatches `publish.yml` with `repair: true` and the owner approves it after step 6 of "Before every index and mirror approval" |
 | `build` or `upload`, `LIVE UNVERIFIED: index.json: more than <N> bytes` | the live head is served over its size cap, so it does not verify (the app refuses it) | recovery R2, as for the 404 row above |
 | `build` or `upload`, `LIVE UNVERIFIED: catalog/<sha256>.json: more than <N> bytes` | the head and signature verify, but the catalog they name is served over its size cap | recovery R2, as for the 404 row above |
 | `build` or `upload`, `LIVE UNVERIFIED: ... its size or SHA-256 is not the one the live head names` | the catalog the verified head names is served as another file (swapped at the edge or in R2) | a security event first (REPLAYED below: the owner finds the writer), then recovery R2 |
@@ -668,7 +937,7 @@ success is a 404 whatever `cf-cache-status` says) are in the infrastructure runb
 | `upload`, `swapped in R2` | an archive or catalog in the mirror has other bytes than the catalog names | a security event before any repair: the owner finds the writer (R2 audit) before anything else and deletes the object; a normal run then re-uploads it create-only |
 | `upload`, a 412 | someone changed the live index during the run | stop; find out who wrote it (R2 audit, other runs) before anything else; then dispatch a new run |
 | `upload`, other | see the R1 outcome in the job log and summary | below |
-| `verify` | the live index does not read back as published | **never re-run**: the coordinator re-checks it locally with `node ../eve-cyno-plugins-trusted/tools/publish/verify-live.mjs --target <target> --in <new folder>` (paced to 50 requests per 10 s (the zone blocks above 100); for `--target test` the folder must hold the run's `test.pub`, from its test-key artifact); a confirmed failure goes to recovery R2 |
+| `verify` | the live index does not read back as published | **never re-run**: the coordinator re-checks it locally with `node ../eve-cyno-plugins-trusted/tools/publish/verify-live.mjs --target <target> --in <new folder>` (paced to 50 requests per 10 s (the zone blocks above 100); for `--target test` the folder must hold the run's `test.pub`, from its test-key artifact); a confirmed failure goes to recovery R2. A `FAIL unreadable` (the live index could not be read at all, so the read says nothing about it) is not a confirmed failure: the coordinator re-checks later, and it never goes to recovery R2 on its own |
 
 **Recovery R1** (inside `upload`). After a failed or unanswered PUT the job reads the live objects again and ends with a final re-read
 and a verification of the pair. Its outcomes:
@@ -689,12 +958,14 @@ and a verification of the pair. Its outcomes:
 ## Recovery R2: repair
 
 When the live index does not verify (its head, signature or the catalog the head names; one definition, `liveVerifies`, in both `build` and
-`upload`), and the coordinator has confirmed it locally, the owner dispatches `publish.yml` with
-`target: production` and `repair: true`. Its base comes only from verified heads: the `head`, `signature` and `catalog` artifacts of
+`upload`), and the coordinator has confirmed it locally, the coordinator dispatches `publish.yml` with
+`target: production` and `repair: true` and announces it. Its base comes only from verified heads: the `head`, `signature` and `catalog` artifacts of
 `<A>` and of every later run whose `sign` succeeded after an approved `index` (in attempt 1: a re-run's later attempts never sign).
 Any such run younger than 90 days that lacks one of
 those artifacts (or has it expired) **stops the repair**, so a deleted artifact never drops a revocation silently. The unsigned live
-head only raises the floor of `generated`. The approvals follow the steps above, step 6 included. If the repair stops, or no candidate
+head only raises the floor of `generated`. The one approval follows the steps above, step 6 included: the coordinator checks that
+every ledger line younger than 90 days names a run among the candidates, and the owner checks the candidates against the
+uptime Worker's Discord posts, as step 6 says (ruling R3). After the run, "Publishing" step 4. If the repair stops, or no candidate
 verifies, the index stays as published until plugins works again ("When plugins is unusable").
 
 **A dead end at 90 days.** `tools/approved-base.mjs` has no age limit, but the repair takes only runs younger than 90 days as
@@ -726,15 +997,117 @@ As in the desktop repository's `docs/release-checklist.md`, "Key compromise and 
 index key, and a rotation is an app release that pins the new pair. In addition, for this repository: after
 `rotate.sh promote index ...` the new primary goes into the `index` environment of `eve-cyno/plugins` with the command of
 "Secrets and variables" (`--repo eve-cyno/plugins`), and the vendor pin moves to the desktop commit on desktop `main` with the new
-`.pub` files (`node tools/vendor-host.mjs --check` passes in the checkout of that change, a gate on it; the owner reads the change
+`.pub` files (`node tools/vendor-host.mjs --check` passes in the throwaway worktree of that change, a gate on it; the owner reads the change
 at the next approval, step 5 of "Before every index and mirror approval", step 4 for a first publish, with `vendor/` read against
 the vendor check of "Owner steps before the first production publish", step 0.2, from the unmoved trusted worktree). Both index
 keys lost is not fatal (checklist, "Keys lost, not leaked").
 
+## What the owner still does
+
+Everything else is the coordinator's, run with the trusted worktree's tools.
+
+- **Per release:**
+  - open `<A>`'s run page and the compare file list `<A>...<B>` from the approval message (step 5 of "Before every index and
+    mirror approval", ruling R7);
+  - approve `index` and `mirror` in one dialog on GitHub Mobile (step 7 there);
+  - read in full anything a `RANGE OWNER` line names;
+  - read the entries a `NOTE third-party entries in range` line names, and every revocation in the range, in the run summary
+    and the pull request (step 5 there).
+- **Per third-party, tool or workflow pull request, revocation, or any other `OWNER MERGE`:** read it at the compare link of
+  "Publishing" step 4a and say "merge" with the 40 hex digits of its head, or not.
+- **Per third-party WebAssembly version:** read R2 and R3 ("Publishing" step 4a).
+- **Per repair run:** check the candidates against the uptime Worker's Discord posts (step 6 of "Before every index and mirror
+  approval", ruling R3).
+
+**Once: the rollout of the plugins flow**, in this order; no step starts before the one above it has ended:
+
+1. **Merge the plugins-flow pull request.** It changes tools and workflows, so `merge-scope` prints `SCOPE OWNER` ("Publishing",
+   step 4a): the owner reads every change at the compare link and says "merge" with the 40 hex digits of its head, or not. The
+   coordinator then merges, checks and pushes it ("Publishing", steps 1.5, 1.5a and 1.6). `<M>` is the merge commit.
+2. **The owner reads `<M>` in full**, in the order of step 0 of "Owner steps before the first production publish" with `<M>` as
+   `<Y>` (the compare view `<T>...<M>` from `<T>`, the unmoved trusted worktree's HEAD, then the vendor check from that
+   worktree), and says "read in full <M>" (all 40 hex) to the coordinator, which records it.
+3. **The coordinator moves the trusted worktree to `<M>`** with the commands of "Roles": `checkout -q --detach <M>`,
+   `(cd ../eve-cyno-plugins-trusted && npm ci --ignore-scripts)`, `rev-parse HEAD` (must print `<M>`), `status --porcelain` (must
+   print nothing), then `node ../eve-cyno-plugins-trusted/tools/check-workflows.mjs --dir ../eve-cyno-plugins-trusted`, which must
+   print `WORKFLOWS PASS`.
+4. **The token step.** One message from the coordinator, in the format of the owner-secrets rules. No secret value is in it and
+   none is typed anywhere:
+
+   > Open https://github.com/settings/personal-access-tokens and open the agents' token for `eve-cyno`. Under Repository
+   > permissions, set Actions to "Read and write", then Save. Then approve the change at
+   > https://github.com/organizations/eve-cyno/settings/personal-access-token-requests. Copy nothing. Say gotowe.
+
+   The owner does it and says "gotowe". The change is permanent: Actions read and write stays on the token for good and is never
+   toggled back.
+5. **The coordinator checks the token:** `node ../eve-cyno-plugins-trusted/tools/check-envs.mjs --rev <M> --repo-dir <checkout>`,
+   from the trusted worktree's copy in a shell in `<checkout>`, must print `C-ENV1 PASS`; the coordinator records the dispatch
+   probe's answer in "Measurements" and the probe table of "The agents' token".
+6. **The `target: test` proof run** of "First test publish": the coordinator dispatches it and announces it; the owner approves
+   `mirror` after the steps of "Before every index and mirror approval", step 2 with the rollout bootstrap below.
+
+**The rollout bootstrap.** After step 3 the trusted worktree's HEAD `<T>` is `<M>`, while `<A>`, the last production run, is an
+older commit run with the old workflows. `<T>` is not an ancestor of `<A>`, so the recovery of step 2 of "Before every index and
+mirror approval" refuses every run (`... is not an ancestor of it: no recovery`). For the runs from step 6 until the first
+production run of the new workflows has been verified, step 2 runs `approved-base.mjs` once more with `--rollout <M>` (all 40 hex,
+never with `--owner-agreed`):
+
+```
+node ../eve-cyno-plugins-trusted/tools/approved-base.mjs --run <run id> --repo-dir <checkout> --rollout <M>
+```
+
+It goes on from `<T>` only if all of these hold, and otherwise prints `NO APPROVAL` or `ERROR` with the reason: no ledger file
+exists (`--ledger`, default `~/.local/state/eve-cyno/plugins-verified.tsv`); `--rollout` names `<T>` exactly; `<A>` is an
+ancestor of `<T>` and not `<T>`; `<B>` is `<T>` or descends from it; and `<A>`'s run used the old workflow shape: in
+`.github/workflows/<its workflow>` at `<A>`, read in `<checkout>` with the repository's YAML reader, job `upload` needs job
+`sign` (a file that cannot be read or told apart: `ERROR`). It then prints `ROLLOUT <A> <T>`, `NO LEDGER <path>: checked, no
+file there` (the ledger path it found absent), a line that `<T>` is the merge the owner read in full, still checks
+`compare <A>...<B>` (`<A>` is an ancestor of `<T>` and `<T>` of `<B>`, so the two do not conflict) and reads the range from `<T>`: `<T>...<B>`. The approval message holds `<A>`'s run page, the compare view
+`<T>...<B>` and one line that `<T>` is `<M>`, the merge the owner read in full (step 2 of this list). A flag that does not apply
+(`<A>` is `<T>`, or no `<A>`) is refused too.
+
+**P1.** P1 is the first production run after the rollout whose `index` approval, `sign` and `upload` all succeeded: the first run
+that becomes `<A>` (approved-base counts a run as `<A>` only with all three). A production run that does not get there (the
+`index` approval rejected, `sign` or `upload` failed) is not P1 and changes nothing: the old `<A>` stays, no ledger exists, and
+`--rollout` still applies to the next run. The `target: test` run of step 6 skips `sign`, so it is never `<A>` and needs no
+verify-run.
+
+The bootstrap ends for good with P1: after it, verify-run with `--first` ("Publishing" step 4) checks it (`<T>` = `<M>` is an
+ancestor of its commit), writes the ledger's first line and the worktree moves to its commit. From then on P1 is `<A>` and the
+trusted HEAD, a ledger exists and `<A>` has the new shape, so `--rollout` is refused even if the ledger is lost.
+
+**The rule after P1.** Once P1 has ended, the coordinator runs `verify-run.mjs --first` on P1 before any other dispatch, of either
+workflow, `target: test` included: verify-run fails closed for a run when any later run of `publish.yml` or `resign.yml` has an
+`upload` job that was not skipped, a test run's included, so any later dispatch with an upload makes P1 unverifiable for good.
+The same holds for a run nobody dispatched: the `index` and `mirror` approvals of any `resign.yml` run, the weekly scheduled one
+included, are held until P1 passes, since its upload would be newer than P1's and make P1's verify-run fail. A scheduled run that
+starts after P1 normally finds P1's fresh head and skips `head` and `upload`; one whose `upload` job is not skipped already fails
+P1's verify-run while it waits for its approval, so P1 is verified as soon as it ends. A verify-run `ERROR` (something could not
+be read) is run again; nothing is dispatched or approved meanwhile.
+
+**The limit.** If P1 (a run that became `<A>`, as defined above) never passes verify-run, stop. `--rollout` is refused: P1 is `<A>` now, so either `<A>` is `<T>`
+(the bootstrap does not apply) or `<A>` is not an ancestor of `<T>`, and P1's workflow has the new shape in any case. When P1's
+commit descends from `<M>` and is not `<M>`, the recovery of step 2 of "Before every index and mirror approval" stops even with
+`--owner-agreed`: its read-only verify-run needs the ledger, and no ledger exists, which is a local error that no flag goes past.
+When P1's commit is `<M>` itself, approved-base prints `A MATCHES TRUSTED HEAD` and does not stop the next run; this rule stops it
+all the same. No flag goes past this; the owner decides, and a way out needs a change to the tools, reviewed and merged as
+any tool change is. The ledger is written only by verify-run, never by hand, and nothing is approved against a `NO APPROVAL`.
+
 ## Change notes
 
-- 2026-11-20, owner decision: the hand-kept list is replaced by the uptime Worker's Discord head log (infra `d4589af`). The owner says
-  "read in full <40 hex>" in the coordinator's chat in place of writing `read in full` lines.
+- 2026-11-20, owner decision: the hand-kept list is replaced by the uptime Worker's Discord posts of live heads (infra `d4589af`).
+  The owner says "read in full <40 hex>" in the coordinator's chat in place of writing `read in full` lines.
+- 2026-12-07, plugins flow (rulings R1 to R11): the coordinator merges a pull request the project opened when `tools/auto-merge.mjs`
+  prints `AUTO-MERGE ALLOWED` (every other pull request keeps the owner's "merge"); the coordinator dispatches `publish.yml` and
+  `resign.yml` (the agents' token gains Actions write, the one-time token step of "What the owner still does"); the owner approves
+  `index` and `mirror` once, in one dialog, after opening `<A>`'s run page and the compare file list (R7), and `upload` waits for
+  `sign` (`tools/publish/wait-sign.mjs`); after a run, `tools/verify-run.mjs` and the ledger
+  `~/.local/state/eve-cyno/plugins-verified.tsv` replace the Discord posts as the gate, and the coordinator moves the trusted
+  worktree on `VERIFIED`; the Discord posts stay a notice, read only before a repair run (R3); first-party WebAssembly is checked
+  by `tools/wasm-check.mjs` (R6); the workflow rules gain C-WF13 (the upload job pinned).
+- 2026-12-07, rollout bootstrap: `approved-base.mjs --rollout <T>` goes on once from the merge of the plugins flow while no ledger
+  exists and `<A>`'s run has the old workflow shape ("Once: the rollout of the plugins flow"); without it the recovery refuses
+  every run after the trusted worktree moves to that merge.
 
 ## Known residuals
 
@@ -744,16 +1117,33 @@ Found in review, accepted, and named here so nobody counts on more than the tool
   request review flagged it when the version was added.
 - SemVer case: `1.0.0-RC.1` and `1.0.0-rc.1` are two versions of one id and may collide on a case-insensitive filesystem (the
   installer's folder keys). Carried to the desktop.
+- An edge that redirects (or refuses) only some requests can answer verify-run's second read (the probe) with a 2xx, 5xx or 429, so
+  a live read refused as "not reachable" can still be classed as transient (`unreadable`) and the recovery goes on without the owner's decision.
 - The parent check does not bind who authored `<H>`; step 1.5 (`git merge --no-ff <H>`) covers it.
 - A file without a final newline gets `\n` added by `yamlsub`: a false refusal only.
 - A write-access re-run of a run of this repository started by another event, with a successful `sign` in attempt 2, is an `ERROR` in
   `tools/approved-base.mjs` and blocks reviews until the owner deletes that run. It fails closed: availability only.
 - `tools/vendor-host.mjs` accepts any ancestor of desktop `main`, so a re-vendor from a commit before 2026-11-20 would restore the
   retired index pins; the owner's `vendor/` reading (step 0.3) is the check.
-- The Discord head log records live heads only (owner decision 2026-11-20, replacing the owner's hand-kept list; infra `d4589af`).
-  A run whose `sign` succeeded but whose `upload` failed never reaches it, so for those runs the GitHub run page is the only record,
-  and a workflow that deletes runs can erase it. The `read in full` records are the coordinator's, from the owner's chat message, not
-  the channel's. The channel does not record approvals either: who approved is read on GitHub.
+- The uptime Worker's Discord posts record live heads only (owner decision 2026-11-20, replacing the owner's hand-kept list; infra
+  `d4589af`), and since 2026-12-07 they gate repair runs only. A run whose `sign` succeeded but whose `upload` failed never reaches
+  them or the ledger, so for those runs the GitHub run page is the only record, and the agents' token (Actions write) can delete
+  runs. The `read in full` records are the coordinator's, from the owner's chat message, not the channel's. Neither the channel nor
+  the ledger records approvals: who approved is read on GitHub.
+- The ledger `~/.local/state/eve-cyno/plugins-verified.tsv` is on the workstation and agent-writable; the Discord channel was
+  outside the agents' reach. A replay of an older verified head between releases is seen only at the next `verify-run` or the next
+  approval (step 3 of "Before every index and mirror approval").
+- A first-party plugin's content enters the index with no human reading before release: auto-merge checks scope, identity and
+  checks, not what the plugin does. A bad first-party version is revoked (POLICY.md).
+- A lying or prompt-injected coordinator can merge, dispatch, move the trusted worktree or edit the ledger, as it could push over
+  SSH before ("One account"); only the owner's own reading on GitHub (`<A>`'s run page, the compare file list, `RANGE OWNER`) and
+  his phone approval are barriers.
+- `tools/wasm-check.mjs` is a text heuristic: an obfuscated load can pass it ("First-party WebAssembly").
+- With one approval for both environments the owner cannot stop between `sign` and `upload`; `upload` runs only after `SIGNED`,
+  and `upload.mjs` verifies the signature with the pinned key.
+- New powers of the agents' token (Actions write): deleting runs, logs and artifacts (it makes `<A>` older, which fails closed,
+  or blocks a repair), cancelling runs and disabling workflows (a disabled `resign.yml` lets the head age until the uptime
+  alarm). Availability only: it gives no deployment approval and no environment change.
 - Any edit of the `sign` job, an action pin bump included, needs its new pin in `SIGN_STEPS` in `tools/lib/wfrules.mjs` in the same
   commit; the error prints the new hash.
 - `tools/lib/repairbase.mjs` filters runs with `notOnMain` only, so an own-repo run of another event (a push, say) with approved
@@ -774,3 +1164,11 @@ Recorded once, on real runs; until then they are open.
 | How long does a pending approval stay open? | the same run, within the 35-day run cap | at least 57 minutes: run 44491400412 waited at `mirror` from 08:54Z (`sign-test` done) to the owner's approval at 09:51Z on 2026-11-19, still open; the upper bound is not measured |
 | Probe answers of both tokens | `tools/check-envs.mjs` after the token swap | see "The agents' token" |
 | Does `GET .../actions/runs/<id>/approvals` list the approvals of every attempt of a re-run, or of the latest attempt only? | on the first `target: test` dispatch: after its `mirror` approval and its end, the owner re-runs it once, the only exception to "No run is ever re-run" (every job fails at its first step, so nothing is built, signed or uploaded), and the coordinator reads its approvals list and its `jobs?filter=all` | the latest attempt only (2026-11-19): run 44491400412 had `mirror` approved by the owner in attempt 1; after the owner's one re-run, `GET .../approvals` returned an empty list, `jobs?filter=all` showed attempt 2's `build` failed at its first step (`Refuse a re-run`) and every other attempt-2 job skipped, and no approval was requested. The tools' assumption holds |
+| Does GitHub Mobile offer `index` and `mirror` in one dialog (multi-select), and how many taps is one approval? | the first production run after the rollout (plan 2.4); the owner reports, the coordinator records | UNVERIFIED |
+| Time from the owner's tap to `SIGNED sign` in the `upload` log | the coordinator reads the approval time and the `upload` log line of each run | UNVERIFIED |
+| Does `upload` download the `signature` artifact of `sign`, another job of the same run? | the proof run of "First test publish" (`SIGNED sign-test`, then a green `verify`) | UNVERIFIED |
+| The 422 message of the dispatch probe | `tools/check-envs.mjs` after the token step | UNVERIFIED |
+| May the agents' token comment on a pull request (`gh pr comment`, "First-party WebAssembly")? | the first `WASM-CHECK` comment | UNVERIFIED |
+| The uptime alarm's expiry threshold ("Re-sign": 21 days) | read `infra/monitor/uptime-worker.js` in `eve-cyno/infra` | UNVERIFIED: the 21 days come from an earlier reading and were not re-checked |
+| `verify-live`'s head checks on the real edge: `Cache-Control: no-cache` on the head and signature, and `generated` not ahead of the `Date` header by more than 5 minutes | the first `verify` job and `verify-run` after the rollout | UNVERIFIED |
+| Can `gh api` read a job's log (`actions/jobs/<id>/logs`, a redirect)? | `gh api` on one job of a run | measured (`ed17532`): it follows the redirect but needs `--allow-escape-sequences`; without it gh exits 1 with "the response contains terminal escape sequences". Run 47815653364, gh 2.106.0 |
