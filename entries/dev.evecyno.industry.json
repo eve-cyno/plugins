@@ -13,6 +13,40 @@
   "source": "https://github.com/eve-cyno/eve-cyno-data",
   "versions": [
     {
+      "version": "0.2.0",
+      "released": "2026-12-09",
+      "changes": "AI Chat tools (plan summary, explain a job, propose, run assist; library-class answers only); an item icon slot on every item (icons appear with an app that serves them); a copy button on every item name; Jita sell and Jita buy on every priced item, plus your chosen market (hub, NPC station or structure) with price levels against the quantity you need. Needs app 0.4.0.",
+      "engines": "^1.33",
+      "permissions": {
+        "characters": "all",
+        "esi": [
+          "esi-skills.read_skills.v1"
+        ],
+        "storage": {
+          "quotaMB": 20
+        },
+        "data": [
+          "market.hubs"
+        ],
+        "services": {
+          "assets.stock": "^1",
+          "assets.industry": "^1"
+        },
+        "optional": {
+          "esi": [
+            "esi-universe.read_structures.v1",
+            "esi-corporations.read_structures.v1",
+            "esi-assets.read_corporation_assets.v1",
+            "esi-markets.structure_markets.v1"
+          ],
+          "notifications": true
+        }
+      },
+      "url": "https://downloads.eve-cyno.dev/plugins/dev.evecyno.industry/0.2.0/dev.evecyno.industry-0.2.0.zip",
+      "sha256": "583a83320e2ecde5a92d73789c79c9a4f387b8843aa6912a92a6cf607e531d46",
+      "size": 9101359
+    },
+    {
       "version": "0.1.1",
       "released": "2026-12-09",
       "changes": "Facilities: pick system, station and structure type by name; Refresh from ESI always answers; import your corporation's structures with rigs and service modules from ESI; add structures you used; export and import profiles as a share code.",
