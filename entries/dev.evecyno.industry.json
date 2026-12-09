@@ -13,6 +13,39 @@
   "source": "https://github.com/eve-cyno/eve-cyno-data",
   "versions": [
     {
+      "version": "0.1.1",
+      "released": "2026-12-09",
+      "changes": "Facilities: pick system, station and structure type by name; Refresh from ESI always answers; import your corporation's structures with rigs and service modules from ESI; add structures you used; export and import profiles as a share code.",
+      "engines": "^1.32",
+      "permissions": {
+        "characters": "all",
+        "esi": [
+          "esi-skills.read_skills.v1"
+        ],
+        "storage": {
+          "quotaMB": 20
+        },
+        "data": [
+          "market.hubs"
+        ],
+        "services": {
+          "assets.stock": "^1",
+          "assets.industry": "^1"
+        },
+        "optional": {
+          "esi": [
+            "esi-universe.read_structures.v1",
+            "esi-corporations.read_structures.v1",
+            "esi-assets.read_corporation_assets.v1"
+          ],
+          "notifications": true
+        }
+      },
+      "url": "https://downloads.eve-cyno.dev/plugins/dev.evecyno.industry/0.1.1/dev.evecyno.industry-0.1.1.zip",
+      "sha256": "62984025df6b770b6f3f7bac7673c01ed83e01d6e0ab541e5d0d63f2f95018d8",
+      "size": 8942025
+    },
+    {
       "version": "0.1.0",
       "released": "2026-12-07",
       "changes": "First version, early for testing: the New project wizard, the tracker with re-plan, the slot view, the timeline and optional Assist, on industry engine 2.3.0.",
