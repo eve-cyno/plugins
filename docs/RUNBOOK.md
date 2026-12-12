@@ -4,8 +4,8 @@ How the index at `plugins.eve-cyno.dev` is published, re-signed, revoked and rep
 run. The workflows are `.github/workflows/publish.yml`, `resign.yml` and `check.yml`; `tools/lib/wfrules.mjs` holds their
 rules (C-WF1 to C-WF13; `tools/test/workflows.test.mjs` tests them).
 
-One flow, per release: the coordinator merges a project pull request on `AUTO-MERGE ALLOWED` (any other pull request on the
-owner's "merge"), dispatches the run, and hands the owner its approval message with two links; the owner opens both and approves
+One flow, per release: the coordinator merges a project pull request on `AUTO-MERGE ALLOWED`, or, for an own entry or vendor pull
+request ("Roles"), on the owner's word to push or release (any other pull request on the owner's "merge"), dispatches the run, and hands the owner its approval message with two links; the owner opens both and approves
 `index` and `mirror` in one dialog on his phone; after the run the coordinator runs `tools/verify-run.mjs` and moves the trusted
 worktree. "What the owner still does" (near the end) lists his part in one place.
 
@@ -13,18 +13,33 @@ Roles:
 
 - **The owner** (his own GitHub account) is the **only required reviewer** of the environments `index` and `mirror`, and approves
   only from GitHub Mobile, after the steps in "Before every index and mirror approval"; the coordinator's approval message carries
-  the two links he opens first (step 5). He decides every merge that `tools/auto-merge.mjs` does not allow: a third-party entry, a
-  tool, workflow, `package*.json` or schema change, a revocation, and every other `OWNER MERGE` verdict. Such a pull request is
-  merged only after he has said "merge" for its head commit (all 40 hex digits of it, "Publishing" step 1.4a); the coordinator then
+  the two links he opens first (step 5). He decides every merge that `tools/auto-merge.mjs` does not allow, except that of an own
+  pull request (below): a third-party entry, a tool, workflow, `package*.json` or schema change, a revocation, and every other
+  `OWNER MERGE` verdict. Such a pull request is merged only after he has said "merge" for its head commit (all 40 hex digits of it, "Publishing" step 1.4a); the coordinator then
   makes the local merge and the push of "Publishing" step 1, and `tools/merge-scope.mjs` decides how much of the pull request he
   reads first. `merge-scope` does not look for the owner's own login or numeric id, which `tools/check-envs.mjs` refuses anywhere in
   the history or tree (step 1.5a); before he says "merge" the owner or the coordinator also greps the pull request (commit messages,
   authors, every changed file) for that identity.
+- **An own pull request** is an entry or vendor pull request the project account opened itself (a first-party release, the
+  coordinator's own pull request): `merge-scope` prints `SCOPE ENTRIES-ONLY` or `SCOPE VENDOR-ONLY` for it, it changes only
+  first-party entries or `vendor/`, and its author is the required reviewer of environment `index`. For it the owner's word to push
+  or release, said in the coordinator's chat, replaces the "merge" with 40 hex digits. The coordinator still runs every check of
+  "Publishing" step 1 (head `<H>`, the newest `check.yml` run, `FETCH_HEAD`, `main` = `origin/main` = `<B>`, 4a, the merge
+  commit's parents, the tree equal to `pull/<n>/merge`, 5a with `--read`, `tools/check-envs.mjs`) before it pushes, and for a
+  version with `wasm: true` it does the R2 and R3 reading itself ("First-party WebAssembly") and records it in a pull request
+  comment. `AUTO-MERGE ALLOWED` works as before. A third-party pull request, a pull request that changes `tools/`, `.github/`,
+  `docs/` or anything outside `entries/` and `revoked.json`, a revocation, and a third party's change to a first-party entry stay
+  with the owner's "merge" and the 40 hex digits. The approval of `index` and `mirror` on GitHub Mobile for every publish run,
+  and every step of "Before every index and mirror approval", stay as written.
+- 2026-12-12, owner decision: the rule that the owner types "merge <40 hex head>" is dropped for an own pull request. His words:
+  "wypierdol ta zasade merge costam costam, jak mowie ze cos masz wypushowac to lecisz z pushem" (drop the rule about "merge"
+  and the hash; when he says to push something, the coordinator merges and pushes).
 - **The coordinator** (an agent) runs `tools/check-envs.mjs`, `tools/approved-base.mjs`, `tools/merge-scope.mjs`,
   `tools/auto-merge.mjs`, `tools/check-workflows.mjs`, `tools/wasm-check.mjs`, `tools/verify-run.mjs` and local verifications,
   always from the trusted worktree (below), and hands their output to the owner. It merges a pull request without the owner's
-  "merge" only when `tools/auto-merge.mjs` printed `AUTO-MERGE ALLOWED` for that head ("Publishing", step 1.4b), and never one the
-  tool sent to the owner, whatever else the tools print. It dispatches `publish.yml` (both targets) and `resign.yml`, announcing
+  "merge" only when `tools/auto-merge.mjs` printed `AUTO-MERGE ALLOWED` for that head ("Publishing", step 1.4b) or the pull request
+  is an own one and the owner has told it to push or release it (above), and never another one the tool sent to the owner,
+  whatever else the tools print. It dispatches `publish.yml` (both targets) and `resign.yml`, announcing
   each run to the owner with its run id and the tools' output. After a run it runs `tools/verify-run.mjs` and, on `VERIFIED`, moves
   the trusted worktree to the run's commit (below). It sets secrets only with the commands of "Secrets and variables", which move
   each value on stdin and print none. It never approves a deployment and never reads a secret's value.
@@ -223,7 +238,7 @@ The owner decided on 2026-11-18 that his own account is the only reviewer; there
 **Switched on 2026-11-18.** The agents' `gh` login is the owner's fine-grained personal access token:
 
 - **Resource owner:** the organization `eve-cyno` only. **Organization permissions:** none.
-- **Repository permissions:** reads (Metadata, Contents, Issues), **Pull requests read and write** (owner 2026-11-20: agents open pull requests; every merge stays local as Bythlak, on the owner's "merge" or on `AUTO-MERGE ALLOWED`), **Actions read and write, for good**
+- **Repository permissions:** reads (Metadata, Contents, Issues), **Pull requests read and write** (owner 2026-11-20: agents open pull requests; every merge stays local as Bythlak, on the owner's "merge", on `AUTO-MERGE ALLOWED`, or, for an own pull request, on his word to push or release), **Actions read and write, for good**
   (plugins flow, ruling R4, 2026-12-07: the coordinator dispatches `publish.yml` and `resign.yml`; the owner's one-time token step
   is in "What the owner still does"), plus **Secrets and Environments, read and
   write, for good** (owner decision 2026-11-18): the coordinator sets secrets and environment variables with the commands of
@@ -656,7 +671,7 @@ eve-cyno/plugins --ref main -f target=test`, and the owner approves `mirror`. Th
 
 1. Merge the entry pull requests locally on `main` and push them, one pull request at a time, only after the owner has said "merge"
    for that pull request's head commit ("Roles"), or after `tools/auto-merge.mjs` printed `AUTO-MERGE ALLOWED` for that head
-   (step 4b), and merge only the commits the checks ran on. `<checkout>` is the coordinator's
+   (step 4b), or, for an own pull request ("Roles"), after the owner's word to push or release it, and merge only the commits the checks ran on. `<checkout>` is the coordinator's
    checkout where the merge happens, and the shell's folder; every `node` command runs the trusted worktree's copy
    (`node ../eve-cyno-plugins-trusted/tools/...`, "Roles"), never `<checkout>`'s. For pull request `<n>`:
    1. Read its head commit `<H>`: `gh pr view <n> --repo eve-cyno/plugins --json headRefOid --jq .headRefOid`.
@@ -687,7 +702,8 @@ eve-cyno/plugins --ref main -f target=test`, and the owner approves `mirror`. Th
         class is set on any change to an entry that is `firstParty` on either side: `NEEDS REVIEW identity first-party`).
       - The review class `wasm` (one `FLAG wasm C10` line per added version whose `plugin.json` sets `wasm: true`, naming its ways
         out or saying "no way out"): POLICY.md "Human review" holds every such version for a reading of that version, with or
-        without a way out, and the owner says "merge" only when all three rules below hold (plan dp4 W1, 3.2). The host cannot
+        without a way out, and the owner says "merge" (for a version of an own pull request, the coordinator reads and the owner
+        says to push or release: "First-party WebAssembly") only when all three rules below hold (plan dp4 W1, 3.2). The host cannot
         check R2 or R3; only this reading does.
         - **R2, the build source.** Every `.wasm` file in the archive is built from public source that the entry's `source`
           names, and that source holds the command that builds it. Build it from there (or read the build of a run that
@@ -730,7 +746,9 @@ eve-cyno/plugins --ref main -f target=test`, and the owner approves `mirror`. Th
       can make two with the same first 12 digits (48 bits, about 2^24 hashes), show the owner one and have the other merged. A
       "merge" counts only for the handoff it answers: every start again at step 1, for whatever reason and even with the same
       `<H>`, needs a new handoff of this step and a new "merge"; the coordinator never reuses an earlier one. No merge without
-      his "merge" unless `tools/auto-merge.mjs` printed AUTO-MERGE ALLOWED for that head.
+      his "merge" unless `tools/auto-merge.mjs` printed AUTO-MERGE ALLOWED for that head. An own pull request ("Roles") has no
+      such handoff and no hex phrase: the owner's word to push or release it, said in the coordinator's chat, stands for them,
+      and the coordinator goes on with step 5 and step 5a exactly as written.
 
       **4b, auto-merge, for a pull request the project opened.** Before the handoff of step 4a, the coordinator runs, after steps
       1 to 4:
@@ -761,7 +779,8 @@ eve-cyno/plugins --ref main -f target=test`, and the owner approves `mirror`. Th
         with step 5 and step 5a exactly as written (the merge, its parents, the `pull/<n>/merge` tree, `merge-scope --read`, the
         identity check), and any failure there resets as written. A head that moves afterwards needs a new run of this tool.
       - `OWNER MERGE <reason>; <reason>...` (exit 3): the owner's path of step 4a, unchanged, with this line in the handoff: he
-        reads and says "merge" with the 40 hex digits, or not. Every third-party entry, every change to `tools/`, the workflows,
+        reads and says "merge" with the 40 hex digits, or not (an own pull request waits for the owner's word to push or release
+        instead, "Roles"). Every third-party entry, every change to `tools/`, the workflows,
         `package*.json` or the schemas, every revocation and every pull request the project did not open ends here.
       - `ERROR: <one line>` (exit 1) or a usage line (exit 2): no merge; the cause is fixed and the run starts again at step 1. An
         `ERROR` never turns into an owner merge by itself.
@@ -769,7 +788,7 @@ eve-cyno/plugins --ref main -f target=test`, and the owner approves `mirror`. Th
       `git rev-parse HEAD^2` is `<H>`. Then `git fetch origin pull/<n>/merge`: `git rev-parse FETCH_HEAD` must still be `<M>`, and
       `git rev-parse HEAD^{tree}` must equal `git rev-parse FETCH_HEAD^{tree}`: the merged files are the files the jobs checked.
       This check is never skipped. When GitHub serves another merge commit (`<M>` moved: a push to the pull request or to `main`),
-      or the trees differ: `git reset --hard <B>`, do not push, and start again at step 1 (with a new "merge", step 4a).
+      or the trees differ: `git reset --hard <B>`, do not push, and start again at step 1 (with a new "merge", step 4a, or a new word to push or release for an own pull request).
 
       **5a, the scope of the merge, before the push.** `node ../eve-cyno-plugins-trusted/tools/merge-scope.mjs --repo-dir
       <checkout> --base <B> --head HEAD --read <H>` (what the merge commit changes on `<B>`, its first parent). With `--read`, the
@@ -852,8 +871,9 @@ keeps the owner's reading of step 4a.
    last non-empty line of a comment counts. `tools/auto-merge.mjs` reads, per flagged version, the newest verdict line of the
    project account's comments that names that `<id>@<version>` (`WASM-CHECK PASS`, `WASM-CHECK FAIL`, `NOT FIRST PARTY` or
    `ERROR:`), and passes the class only when it is the `PASS` line with the version's archive SHA-256: a newer non-`PASS` verdict
-   withdraws an older `PASS`. Any other verdict sends the pull request to the owner (`OWNER MERGE`), who reads R2 and R3 as in
-   step 4a.
+   withdraws an older `PASS`. Any other verdict sends the pull request to the owner (`OWNER MERGE`); an own pull request stays with the coordinator, who reads
+   the `FAIL` lines himself, fixes the cause or reads R2 and R3 as in step 4a, records the reading in a pull request comment, and
+   pushes on the owner's word to push or release.
 
 What it does not prove (the tool's header has the full list): that `--built` came from the named source; the coordinator's own
 build is the only provenance. R3 is a text heuristic that guards our own code against mistakes, not against an obfuscating or
@@ -1013,7 +1033,7 @@ Everything else is the coordinator's, run with the trusted worktree's tools.
   - read in full anything a `RANGE OWNER` line names;
   - read the entries a `NOTE third-party entries in range` line names, and every revocation in the range, in the run summary
     and the pull request (step 5 there).
-- **Per third-party, tool or workflow pull request, revocation, or any other `OWNER MERGE`:** read it at the compare link of
+- **Per third-party, tool or workflow pull request, revocation, or any other `OWNER MERGE` (not an own pull request, "Roles"):** read it at the compare link of
   "Publishing" step 4a and say "merge" with the 40 hex digits of its head, or not.
 - **Per third-party WebAssembly version:** read R2 and R3 ("Publishing" step 4a).
 - **Per repair run:** check the candidates against the uptime Worker's Discord posts (step 6 of "Before every index and mirror
