@@ -13,6 +13,40 @@
   "source": "https://github.com/eve-cyno/eve-cyno-data",
   "versions": [
     {
+      "version": "0.3.0",
+      "released": "2026-12-12",
+      "changes": "Facilities: delete one profile, several at once, or every structure imported from your corporation. Build or buy draws at once and fills market prices in the background. NPC station profiles show what a station gives: its tax, no rigs or structure services. Each project picks how its buy list is priced: Jita sell, Jita buy or your market; what your market cannot fill is priced at Jita sell, with Jita buy beside it. Stock comes before Build or buy; every item gets its own Build or Buy, and one item can be part bought, part built. A time view in Build or buy shows what buying instead of building saves in time and costs in ISK. A Prices page per project. Industry engine 2.4.0: every existing project offers one recompute. A draft saved by 0.3.0 is set aside, not read, by 0.2.x. Needs app 0.4.0; item icons appear with app 0.4.1.",
+      "engines": "^1.33",
+      "permissions": {
+        "characters": "all",
+        "esi": [
+          "esi-skills.read_skills.v1"
+        ],
+        "storage": {
+          "quotaMB": 20
+        },
+        "data": [
+          "market.hubs"
+        ],
+        "services": {
+          "assets.stock": "^1",
+          "assets.industry": "^1"
+        },
+        "optional": {
+          "esi": [
+            "esi-universe.read_structures.v1",
+            "esi-corporations.read_structures.v1",
+            "esi-assets.read_corporation_assets.v1",
+            "esi-markets.structure_markets.v1"
+          ],
+          "notifications": true
+        }
+      },
+      "url": "https://downloads.eve-cyno.dev/plugins/dev.evecyno.industry/0.3.0/dev.evecyno.industry-0.3.0.zip",
+      "sha256": "ecbf121a8b77f1066315e826eefa16fa0ad98296561983ce010dead160722af9",
+      "size": 9256582
+    },
+    {
       "version": "0.2.0",
       "released": "2026-12-09",
       "changes": "AI Chat tools (plan summary, explain a job, propose, run assist; library-class answers only); an item icon slot on every item (icons appear with an app that serves them); a copy button on every item name; Jita sell and Jita buy on every priced item, plus your chosen market (hub, NPC station or structure) with price levels against the quantity you need. Needs app 0.4.0.",
