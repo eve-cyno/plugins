@@ -13,6 +13,40 @@
   "source": "https://github.com/eve-cyno/eve-cyno-data",
   "versions": [
     {
+      "version": "0.4.0",
+      "released": "2026-12-12",
+      "changes": "Track counts each character's job slots: slack, the critical path and the finish estimate follow slot limits, a busy slot from the time it frees, so a project short of slots may show a later finish. Review re-plans when a slow market read lands and says which prices are still being read. An item with no price no longer keeps a hidden Buy in the plan. The project timeline fits short plans. The cursor no longer jumps while you type in the wizard. The wormhole hint shows only for wormhole-style names. A disabled Create says why. Industry engine 2.5.0: rigs at an NPC station are ignored with a warning; projects planned on an older engine offer a recompute. Needs app 0.4.0; item icons appear with app 0.4.1.",
+      "engines": "^1.33",
+      "permissions": {
+        "characters": "all",
+        "esi": [
+          "esi-skills.read_skills.v1"
+        ],
+        "storage": {
+          "quotaMB": 20
+        },
+        "data": [
+          "market.hubs"
+        ],
+        "services": {
+          "assets.stock": "^1",
+          "assets.industry": "^1"
+        },
+        "optional": {
+          "esi": [
+            "esi-universe.read_structures.v1",
+            "esi-corporations.read_structures.v1",
+            "esi-assets.read_corporation_assets.v1",
+            "esi-markets.structure_markets.v1"
+          ],
+          "notifications": true
+        }
+      },
+      "url": "https://downloads.eve-cyno.dev/plugins/dev.evecyno.industry/0.4.0/dev.evecyno.industry-0.4.0.zip",
+      "sha256": "a0ceb347c949df8a8849cbe91d1985214ef9ce9e3f80a1627815133353cfae61",
+      "size": 9268691
+    },
+    {
       "version": "0.3.0",
       "released": "2026-12-12",
       "changes": "Facilities: delete one profile, several at once, or every structure imported from your corporation. Build or buy draws at once and fills market prices in the background. NPC station profiles show what a station gives: its tax, no rigs or structure services. Each project picks how its buy list is priced: Jita sell, Jita buy or your market; what your market cannot fill is priced at Jita sell, with Jita buy beside it. Stock comes before Build or buy; every item gets its own Build or Buy, and one item can be part bought, part built. A time view in Build or buy shows what buying instead of building saves in time and costs in ISK. A Prices page per project. Industry engine 2.4.0: every existing project offers one recompute. A draft saved by 0.3.0 is set aside, not read, by 0.2.x. Needs app 0.4.0; item icons appear with app 0.4.1.",
