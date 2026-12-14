@@ -13,6 +13,40 @@
   "source": "https://github.com/eve-cyno/eve-cyno-data",
   "versions": [
     {
+      "version": "0.4.1",
+      "released": "2026-12-14",
+      "changes": "Materials prices its lines after a Track run, asks for its basis market and fills In stock from the live read; items your stock already covers fold into one row. A failed hub or Jobs read has its own notice and Try again, and the Jobs tabs stay. The wizard's Try again waits out the 60-second price hold and says so. Warnings use plain words instead of codes and ids. The Timeline, the critical path and the project card show one finish date. Status colours on the Latte theme are easier to read. Industry engine 2.5.1: Track nets open producer jobs against started consumers in time order and counts a shortfall once. Needs app 0.4.0.",
+      "engines": "^1.33",
+      "permissions": {
+        "characters": "all",
+        "esi": [
+          "esi-skills.read_skills.v1"
+        ],
+        "storage": {
+          "quotaMB": 20
+        },
+        "data": [
+          "market.hubs"
+        ],
+        "services": {
+          "assets.stock": "^1",
+          "assets.industry": "^1"
+        },
+        "optional": {
+          "esi": [
+            "esi-universe.read_structures.v1",
+            "esi-corporations.read_structures.v1",
+            "esi-assets.read_corporation_assets.v1",
+            "esi-markets.structure_markets.v1"
+          ],
+          "notifications": true
+        }
+      },
+      "url": "https://downloads.eve-cyno.dev/plugins/dev.evecyno.industry/0.4.1/dev.evecyno.industry-0.4.1.zip",
+      "sha256": "7605c855042025c08ac67b14a6f85a69a7be4197ee7c47b80beb9b3647bbf86f",
+      "size": 9336954
+    },
+    {
       "version": "0.4.0",
       "released": "2026-12-12",
       "changes": "Track counts each character's job slots: slack, the critical path and the finish estimate follow slot limits, a busy slot from the time it frees, so a project short of slots may show a later finish. Review re-plans when a slow market read lands and says which prices are still being read. An item with no price no longer keeps a hidden Buy in the plan. The project timeline fits short plans. The cursor no longer jumps while you type in the wizard. The wormhole hint shows only for wormhole-style names. A disabled Create says why. Industry engine 2.5.0: rigs at an NPC station are ignored with a warning; projects planned on an older engine offer a recompute. Needs app 0.4.0; item icons appear with app 0.4.1.",
