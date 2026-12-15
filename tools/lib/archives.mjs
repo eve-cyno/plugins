@@ -93,11 +93,12 @@ const WHY = {
   private_address: 'its host resolves to an address that is not public (loopback, private, link-local, metadata, ...)',
   http_status: 'the server did not answer 200',
   content_encoding: 'the server sent it with a content coding (the bytes would not be the archive)',
-  too_large: `larger than ${I.MAX_ARCHIVE_BYTES} bytes`,
   timeout: 'the server stopped sending, or the download took too long',
   offline: 'the connection failed or broke off (network, TLS or a truncated body)',
 };
 const failed = (error, extra = {}) => ({ ok: false, error, why: extra.status ? `${WHY[error]} (HTTP ${extra.status})` : WHY[error], ...extra });
+/** too_large names the cap in force (the archive cap, or a tool's lower one such as the shot cap). */
+const tooLarge = (maxBytes) => ({ ok: false, error: 'too_large', why: `larger than ${maxBytes} bytes` });
 
 /** Why `raw` may not be fetched (a WHY key), or null. A redirect may carry a query (release hosts sign their asset URLs). */
 function urlProblem(raw, start) {
@@ -150,7 +151,7 @@ function request(u, target, o, ctl) {
 /** The body of a 200, held to the byte cap; the idle timer is re-armed by each chunk. */
 async function readBody(res, L, ctl, arm) {
   const declared = res.headers['content-length'];
-  if (declared !== undefined && !(Number(declared) <= L.maxBytes)) return failed('too_large');
+  if (declared !== undefined && !(Number(declared) <= L.maxBytes)) return tooLarge(L.maxBytes);
   const coding = String(res.headers['content-encoding'] ?? '').trim().toLowerCase();
   if (coding !== '' && coding !== 'identity') return failed('content_encoding');
   const hash = crypto.createHash('sha256');
@@ -159,7 +160,7 @@ async function readBody(res, L, ctl, arm) {
   try {
     for await (const c of res) {
       size += c.length;
-      if (size > L.maxBytes) return failed('too_large');
+      if (size > L.maxBytes) return tooLarge(L.maxBytes);
       arm();
       hash.update(c);
       chunks.push(c);

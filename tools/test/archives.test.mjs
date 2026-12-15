@@ -416,6 +416,7 @@ describe('C4 download', () => {
     const over = await A.downloadArchive('https://pub.test/over.zip', local());
     assert.equal(over.ok, false);
     assert.equal(over.error, 'too_large');
+    assert.equal(over.why, `larger than ${I.MAX_ARCHIVE_BYTES} bytes`);
     routes.set('pub.test/exact.zip', chunked(MAX));
     const exact = await A.downloadArchive('https://pub.test/exact.zip', local());
     assert.equal(exact.ok, true, exact.why);
@@ -427,6 +428,19 @@ describe('C4 download', () => {
     assert.equal((await A.downloadArchive('https://pub.test/a.zip', local({ maxBytes: 1000 }))).ok, true);
     const r = await A.downloadArchive('https://pub.test/a.zip', local({ maxBytes: 999 }));
     assert.equal(r.error, 'too_large');
+    assert.equal(r.why, 'larger than 999 bytes');
+  });
+
+  test('AR-size-cap-lowered-stream: an undeclared body over a lower cap is cut off at that cap and named by it', async () => {
+    routes.set('pub.test/over.zip', chunked(1000));
+    const over = await A.downloadArchive('https://pub.test/over.zip', local({ maxBytes: 999 }));
+    assert.equal(over.ok, false);
+    assert.equal(over.error, 'too_large');
+    assert.equal(over.why, 'larger than 999 bytes');
+    routes.set('pub.test/exact.zip', chunked(999));
+    const exact = await A.downloadArchive('https://pub.test/exact.zip', local({ maxBytes: 999 }));
+    assert.equal(exact.ok, true, exact.why);
+    assert.equal(exact.size, 999);
   });
 
   test('AR-size-cap-shot: the shot cap, passed by obtainFile, stops a download one byte over SHOT_MAX_BYTES', async () => {
@@ -441,6 +455,7 @@ describe('C4 download', () => {
       const big = await obtainFile({ url: 'https://pub.test/big.png', sha256: sha(Buffer.alloc(SHOT + 1, 1)), size: SHOT + 1, ext: 'png', mirrorName: 'x' }, { cache, maxBytes: SHOT, download: dl });
       assert.equal(big.ok, false);
       assert.equal(big.error, 'too_large');
+      assert.equal(big.why, `larger than ${I.SHOT_MAX_BYTES} bytes`);
     } finally { fs.rmSync(cache, { recursive: true, force: true }); }
   });
 

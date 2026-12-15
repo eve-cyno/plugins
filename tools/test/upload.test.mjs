@@ -406,7 +406,7 @@ describe('upload: a shot from its author\'s URL (SHOTS D3)', () => {
   test('PB-shots-author-cap: a shot over the shot cap from its author is refused at that cap, and nothing is written', async () => {
     const r = await fromAuthor(Buffer.alloc(I.SHOT_MAX_BYTES + 1, 7));
     assert.equal(r.code, 1, r.out);
-    assert.match(refusedLine(r), new RegExp(`^REFUSED: ${esc(SHOT_PNG.slice(3))}: not in the mirror, and larger than \\d+ bytes \\(C4\\)$`));
+    assert.match(refusedLine(r), new RegExp(`^REFUSED: ${esc(SHOT_PNG.slice(3))}: not in the mirror, and larger than ${I.SHOT_MAX_BYTES} bytes \\(C4\\)$`));
     assert.doesNotMatch(r.out, /\(C5\)/, 'stopped by the download cap, not by the size check after a full download');
     assert.equal(r.puts.length, 0);
     assert.equal(r.bucket[SHOT_PNG], undefined);
