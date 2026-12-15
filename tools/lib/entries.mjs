@@ -1,5 +1,5 @@
-// Entries of the index repository: reading entries/*.json, and the checks C1 (shape), C2 (id), C8 (version rules) and C9 (mirror
-// name), plus the mapping to the source format of the vendored index-build.mjs. Every rule the client has comes from the vendored
+// Entries of the index repository: reading entries/*.json, and the checks C1 (shape), C2 (id), C8 (version rules), C9 (mirror
+// name) and C10's screenshot byte policy, plus the mapping to the source format of the vendored index-build.mjs. Every rule the client has comes from the vendored
 // host modules (vendor/eve-cyno-host/host/dist); this file copies none of them.
 // A check returns problems: [{check, file?, message}]; an empty list passes. No check throws on hostile input.
 import crypto from 'node:crypto';
@@ -32,22 +32,51 @@ const shortSha = (s) => (typeof s === 'string' ? s.slice(0, 12) : String(s));
 /** The mirror URL of an archive: prefix + 'archives/' + sha256 + '.zip' (M1, C9). */
 export const mirrorUrl = (sha256) => `${MARKET_URL_PREFIX}archives/${sha256}.zip`;
 
-/** C9: null when `url` is exactly the mirror URL of `sha256`, else the reason. */
-export function checkMirrorName(url, sha256) {
-  return url === mirrorUrl(sha256) ? null : `the archive URL is not the mirror name ${mirrorUrl(sha256)} (it is ${typeof url === 'string' ? JSON.stringify(url.slice(0, 200)) : typeof url})`;
+/** The mirror URL of a screenshot: prefix + 'shots/' + sha256 + '.' + ext, ext `png` or `webp` (SHOTS D3, C9). */
+export const shotMirrorUrl = (sha256, ext) => `${MARKET_URL_PREFIX}shots/${sha256}.${ext}`;
+
+/** The type of an entry screenshot path, from its extension (`png` or `webp`; the path is shotPathOk). */
+const shotExt = (p) => p.slice(p.lastIndexOf('.') + 1);
+
+/**
+ * C9: null when `url` is exactly the mirror URL of `sha256`, else the reason. `kind` 'archive' (the default) wants
+ * `archives/<sha256>.zip`; 'shot' wants `shots/<sha256>.png` or `shots/<sha256>.webp`. Neither kind accepts the other's name.
+ */
+export function checkMirrorName(url, sha256, kind = 'archive') {
+  const it = typeof url === 'string' ? JSON.stringify(url.slice(0, 200)) : typeof url;
+  if (kind === 'shot') {
+    const ok = typeof sha256 === 'string' && (url === shotMirrorUrl(sha256, 'png') || url === shotMirrorUrl(sha256, 'webp'));
+    return ok ? null : `the screenshot URL is not the mirror name ${shotMirrorUrl(sha256, '<png|webp>')} (it is ${it})`;
+  }
+  return url === mirrorUrl(sha256) ? null : `the archive URL is not the mirror name ${mirrorUrl(sha256)} (it is ${it})`;
 }
 
-/** C9 over a catalog-shaped {plugins: [...]}: every version's archive URL is the mirror name of its own SHA-256. */
+/**
+ * C9 over a catalog-shaped {plugins: [...]}: every version's archive URL is the mirror name of its own SHA-256, and so is every
+ * screenshot URL (`shots/<sha256>.<png|webp>`).
+ */
 export function checkCatalogMirrors(catalog) {
   const out = [];
   for (const l of Array.isArray(catalog?.plugins) ? catalog.plugins : []) {
     for (const v of Array.isArray(l?.versions) ? l.versions : []) {
       const why = checkMirrorName(v?.archive?.url, v?.archive?.sha256);
       if (why) out.push(prob('C9', `${label(l)} ${v?.version}: ${why}`));
+      if (v?.screenshots === undefined) continue;
+      if (!Array.isArray(v.screenshots)) { out.push(prob('C9', `${label(l)} ${v?.version}: screenshots is not a list`)); continue; }
+      v.screenshots.forEach((s, i) => {
+        const w = checkMirrorName(s?.url, s?.sha256, 'shot');
+        if (w) out.push(prob('C9', `${label(l)} ${v?.version}: screenshots[${i}]: ${w}`));
+      });
     }
   }
   return out;
 }
+
+/**
+ * C10, a repository policy and not a host rule: a screenshot is at most 300 KiB (the app takes up to SHOT_MAX_BYTES, 1 MiB). It can
+ * change without an app release (SHOTS D4).
+ */
+export const SHOT_POLICY_BYTES = 307_200;
 
 /** Whether a version is listed: a merged version marked `"unlisted": true` stays in its entry, pinned, but out of the catalog. */
 export const isListed = (v) => v?.unlisted !== true;
@@ -60,9 +89,13 @@ function listingOf(entry, versions) {
       ...pick(v, ['version', 'released', 'changes']),
       archive: { url: mirrorUrl(v.sha256), sha256: v.sha256, size: v.size },
       ...(entry.type === 'plugin' ? pick(v, ['engines', 'permissions']) : {}),
+      ...(v.screenshots === undefined ? {} : { screenshots: v.screenshots.map(catalogShot) }),
     })),
   };
 }
+
+/** A catalog screenshot item of an entry item (SHOTS D3): the file at its mirror name, the declared fields unchanged. */
+const catalogShot = (s) => ({ url: shotMirrorUrl(s.sha256, shotExt(s.path)), sha256: s.sha256, size: s.size, width: s.width, height: s.height, caption: s.caption });
 
 /** The catalog listing of an entry: its listed versions (never an unlisted one). Needs a shape-valid entry. */
 export const toListing = (entry) => listingOf(entry, entry.versions.filter(isListed));
@@ -89,6 +122,12 @@ function listingProblems(listing) {
   const out = [];
   const why = I.listingProblem(listing, MARKET_URL_PREFIX);
   if (why) return [prob('C1', `host listingProblem: the app drops this listing (${why})`)];
+  // The app drops a malformed `screenshots` field alone (it keeps the listing), so listingProblem never sees it: ask shotsProblem.
+  for (const v of listing.versions) {
+    const s = I.shotsProblem(v, MARKET_URL_PREFIX);
+    if (s) out.push(prob('C1', `${label(listing)} ${String(v.version).slice(0, 60)}: host shotsProblem: the app drops these screenshots (${s})`));
+  }
+  if (out.length > 0) return out;
   try {
     const generated = stamp(Date.now());
     const catBytes = Buffer.from(JSON.stringify({ schema: 1, generated, plugins: [listing], revoked: [] }), 'utf8');
@@ -100,6 +139,7 @@ function listingProblems(listing) {
     const head = I.parseIndexHead(headBytes, MARKET_URL_PREFIX);
     const parsed = I.parseCatalog(catBytes, head, { prefix: MARKET_URL_PREFIX });
     if (parsed.dropped !== 0 || parsed.plugins.length !== 1) return [prob('C1', 'host parseCatalog: the app would drop this listing')];
+    if (parsed.shotsDropped !== 0) return [prob('C1', 'host parseCatalog: the app would drop the screenshots of a version')];
     const p = parsed.plugins[0];
     if (JSON.stringify(p.categories) !== JSON.stringify(listing.categories)) out.push(prob('C1', `host parseCatalog: an unknown category (the app removes it); known: ${I.CATEGORIES.join(', ')}`));
     if (JSON.stringify(p.versions.map(v => v.version)) !== JSON.stringify(listing.versions.map(v => v.version))) out.push(prob('C1', 'host parseCatalog: the versions are not newest first'));
@@ -115,12 +155,40 @@ export function checkEntry(entry) {
   if (!validateShape(entry)) {
     return validateShape.errors.map(e => prob('C1', `schema: ${e.instancePath || '/'} ${e.message}${e.params?.additionalProperty ? ` (${e.params.additionalProperty})` : ''}`));
   }
-  const out = [];
+  const out = [], policy = [];
   for (const v of entry.versions) {
     const why = urlProblem(v.url);
     if (why) out.push(prob('C1', `${label(entry)} ${String(v.version).slice(0, 60)}: url ${why}`));
+    else if (v.screenshots !== undefined) out.push(...shotProblems(entry, v, policy));
   }
-  return out.length ? out : hostProblems(entry);
+  // The byte policy is no reason to skip the host's read-back: both are reported.
+  return out.length ? [...out, ...policy] : [...policy, ...hostProblems(entry)];
+}
+
+/**
+ * The screenshots of one shape-valid version whose archive URL passed (SHOTS D2): each path is the host's shotPathOk, the URL the
+ * host fetches it from (shotUrlOf, resolved against the archive URL) passes urlProblem as the archive URL does, no two items share a
+ * path or a SHA-256 (C1, returned), and each is within the repository's byte policy (C10, pushed to `policy`). The host's own limits
+ * are read in hostProblems.
+ */
+function shotProblems(entry, v, policy) {
+  const out = [];
+  const at = `${label(entry)} ${String(v.version).slice(0, 60)}: screenshots`;
+  const paths = new Set(), shas = new Set();
+  v.screenshots.forEach((s, i) => {
+    if (!I.shotPathOk(s.path)) out.push(prob('C1', `${at}[${i}].path ${JSON.stringify(s.path.slice(0, 80))} is not a screenshot path (lower-case name, .png or .webp, optional shots/ folder)`));
+    else {
+      let why;
+      try { why = urlProblem(I.shotUrlOf(v.url, s.path)); } catch { why = 'cannot be resolved against the archive URL'; }
+      if (why) out.push(prob('C1', `${at}[${i}].path: the screenshot URL ${why}`));
+      else if (paths.has(s.path)) out.push(prob('C1', `${at}[${i}].path names a file twice in this version`));
+      paths.add(s.path);
+    }
+    if (shas.has(s.sha256)) out.push(prob('C1', `${at}[${i}].sha256 names a file twice in this version`));
+    shas.add(s.sha256);
+    if (s.size > SHOT_POLICY_BYTES) policy.push(prob('C10', `${at}[${i}].size ${s.size} bytes is over the repo policy of ${SHOT_POLICY_BYTES} bytes (this repository's limit, not the app's, which is ${I.SHOT_MAX_BYTES})`));
+  });
+  return out;
 }
 
 /** The author's archive URL: canonical form (what the URL parser gives back), https, no userinfo, query or fragment, at most 2,048 characters. */
@@ -241,17 +309,22 @@ const revokes = (rev, id, version) => rev.some(r => r?.id === id && (r.versions 
 
 /**
  * The index-build.mjs source {plugins, revoked}: entries sorted by id, known listing fields only, `archive` from
- * archiveFile(id, version) (a path relative to the source file); unlisted versions and versions that `revoked` revokes are left out,
+ * archiveFile(id, version) (a path relative to the source file), and with `shotFile` each version's `screenshots` as
+ * [{file: shotFile(sha256, ext), caption, width, height, size, sha256}]; without it no version carries `screenshots` (treeDiff
+ * compares archives only, and C8 keeps a merged version's shots unchanged); unlisted versions and versions that `revoked` revokes are left out,
  * and so is a listing with none left (the app shows an installed revoked plugin from the revocation alone, R28). `revoked` is passed
  * on unchanged.
  */
-export function toIndexSource(entries, revoked, archiveFile) {
+export function toIndexSource(entries, revoked, archiveFile, shotFile) {
   const plugins = [];
   for (const e of [...entries].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))) {
     const versions = e.versions.filter(v => isListed(v) && !revokes(revoked, e.id, v.version)).map(v => ({
       ...pick(v, ['version', 'released', 'changes']),
       archive: archiveFile(e.id, v.version),
       ...(e.type === 'plugin' ? pick(v, ['engines', 'permissions']) : {}),
+      ...(shotFile === undefined || v.screenshots === undefined ? {} : {
+        screenshots: v.screenshots.map(s => ({ file: shotFile(s.sha256, shotExt(s.path)), caption: s.caption, width: s.width, height: s.height, size: s.size, sha256: s.sha256 })),
+      }),
     }));
     if (versions.length === 0) continue;
     plugins.push({ ...pick(e, ['id', 'type', 'name', 'author', 'firstParty', 'summary', 'description', 'categories', 'source']), versions });
