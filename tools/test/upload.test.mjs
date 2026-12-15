@@ -6,6 +6,7 @@
 import { after, before, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import http from 'node:http';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { throwawaySigner } from '../lib/throwaway.mjs';
@@ -380,6 +381,43 @@ describe('upload: screenshots (SHOTS D3)', () => {
     const S = objectsOf('S');
     assert.deepEqual(r.puts.map(p => [p.key, p.ifMatch]), [[SIG, S[SIG].etag], [HEAD, S[HEAD].etag]]);
     for (const k of [SHOT_PNG, SHOT_WEBP]) assert.ok(r.calls.some(c => c.op === 'get-object' && c.key === k), `${k} is read from the mirror`);
+  });
+});
+
+describe('upload: a shot from its author\'s URL (SHOTS D3)', () => {
+  // A shot in neither the mirror nor the archive cache is downloaded from its row's URL, capped at the shot limit (1 MiB), not the
+  // archive limit (32 MiB). The URL is https://author.test/..., which tools/test/authorhost.mjs sends to a local server.
+  const fromAuthor = async (body) => {
+    const srv = http.createServer((q, res) => { res.writeHead(200, { 'Content-Length': body.length }); res.end(body); });
+    await new Promise(r => srv.listen(0, '127.0.0.1', r));
+    try {
+      const sc = scenario({ input: 'S' });
+      const rows = JSON.parse(fs.readFileSync(path.join(sc.inDir, 'archives.json'), 'utf8'));
+      rows.find(x => x.name === SHOT_PNG.slice(3)).url = 'https://author.test/shots/grid.png';
+      fs.writeFileSync(path.join(sc.inDir, 'archives.json'), JSON.stringify(rows));
+      const cache = path.join(sc.dir, 'cache'); // the archives, no PNG
+      fs.cpSync(CACHE, cache, { recursive: true });
+      fs.rmSync(path.join(cache, `${sha(PNG)}.png`));
+      const env = { ...sc.env, AUTHOR_PORT: String(srv.address().port), NODE_OPTIONS: `--import ${path.join(ROOT, 'tools', 'test', 'authorhost.mjs')}` };
+      return await upload({ ...sc, env }, 'production', ['--archive-cache', cache]);
+    } finally { srv.close(); }
+  };
+
+  test('PB-shots-author-cap: a shot over the shot cap from its author is refused at that cap, and nothing is written', async () => {
+    const r = await fromAuthor(Buffer.alloc(I.SHOT_MAX_BYTES + 1, 7));
+    assert.equal(r.code, 1, r.out);
+    assert.match(refusedLine(r), new RegExp(`^REFUSED: ${esc(SHOT_PNG.slice(3))}: not in the mirror, and larger than \\d+ bytes \\(C4\\)$`));
+    assert.doesNotMatch(r.out, /\(C5\)/, 'stopped by the download cap, not by the size check after a full download');
+    assert.equal(r.puts.length, 0);
+    assert.equal(r.bucket[SHOT_PNG], undefined);
+  });
+
+  test('PB-shots-author-ok: the right bytes from its author are staged and published', async () => {
+    const r = await fromAuthor(PNG);
+    assert.equal(r.code, 0, r.out);
+    assert.match(r.last, /^PUBLISHED /);
+    assert.deepEqual(bytesOf(r.bucket, SHOT_PNG), PNG);
+    assert.ok(r.puts.some(p => p.key === SHOT_PNG));
   });
 });
 
