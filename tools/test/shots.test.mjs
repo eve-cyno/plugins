@@ -7,6 +7,10 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import { describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import http from 'node:http';
+import { after } from 'node:test';
+import { buildIndex, fromMirror, obtainFile, pacer } from '../lib/indexbuild.mjs';
+import { cleanup, manifest, pluginEntry, pluginZip, pngBytes, sha, shotItem, tempDir, themeEntry, themeZip, version as tver, webpBytes, writeTree } from './trees.mjs';
 import {
   checkEntry, checkVersionRules, checkMirrorName, checkCatalogMirrors, shotMirrorUrl, toListing, toIndexSource, MARKET_URL_PREFIX,
   SHOT_POLICY_BYTES,
@@ -236,5 +240,152 @@ describe('SH mapping to the index-build source', () => {
     toIndexSource([e], [], arch, (sha, ext) => `${sha}.${ext}`);
     toListing(e);
     assert.deepEqual(e, copy);
+  });
+});
+
+// ---- the build: obtain, check and list the files ---------------------------------------------------------------------------------------
+describe('SH build', () => {
+  after(cleanup);
+  const PFX = 'http://127.0.0.1:9/v1/';
+  const A1 = pluginZip(manifest({ version: '1.0.0' }));
+  const A2 = pluginZip(manifest({ version: '1.1.0' }));
+  const TH = themeZip();
+  const PNG = pngBytes(1280, 800), WEBP = webpBytes(1280, 800, 4);
+  /** A fake author server: `download(url)` answers from `files` ({url: bytes}) and counts the calls. */
+  const author = (files) => {
+    const calls = [], caps = new Map();
+    const download = async (url, o) => {
+      calls.push(url); caps.set(url, o?.maxBytes);
+      const b = files.get(url);
+      return b ? { ok: true, bytes: b, sha256: sha(b) } : { ok: false, error: 'http_404', why: `HTTP 404 for ${url}` };
+    };
+    return { download, calls, caps };
+  };
+  const urlOf = (v, p) => I.shotUrlOf(v.url, p);
+  const run = async (entries, files, { cache, name = 'b' } = {}) => {
+    const T = tempDir('shots-build');
+    const tree = writeTree(path.join(T, 'tree'), { entries });
+    const a = author(files);
+    const out = path.join(T, `out-${name}`), list = path.join(T, `list-${name}.json`);
+    const r = await buildIndex({ tree, prefix: PFX, out, cache: cache ?? path.join(T, 'cache'), archivesJson: list, download: a.download });
+    return { r, a, out, list, T, rows: fs.existsSync(list) ? JSON.parse(fs.readFileSync(list, 'utf8')) : null };
+  };
+  const archFiles = (...pairs) => new Map(pairs.flatMap(([v, b]) => [[v.url, b]]));
+
+  test('SH-build-lists: shots land in shots/ and the list names them after the archives', async () => {
+    const v1 = tver('1.0.0', A1, { screenshots: [shotItem('shots/board.png', PNG), shotItem('map.webp', WEBP)] });
+    const files = archFiles([v1, A1]);
+    files.set(urlOf(v1, 'shots/board.png'), PNG); files.set(urlOf(v1, 'map.webp'), WEBP);
+    const { r, a, out, rows } = await run([pluginEntry([v1])], files);
+    assert.equal(r.ok, true, r.why);
+    assert.deepEqual(fs.readFileSync(path.join(out, 'shots', `${sha(PNG)}.png`)), PNG);
+    assert.deepEqual(fs.readFileSync(path.join(out, 'shots', `${sha(WEBP)}.webp`)), WEBP);
+    assert.deepEqual(rows.map(x => x.name), [`archives/${sha(A1)}.zip`, `shots/${sha(PNG)}.png`, `shots/${sha(WEBP)}.webp`].sort());
+    const row = rows.find(x => x.name === `shots/${sha(PNG)}.png`);
+    assert.deepEqual(row, { name: `shots/${sha(PNG)}.png`, sha256: sha(PNG), size: PNG.length, url: urlOf(v1, 'shots/board.png') });
+    assert.equal(r.archives.length, 3);
+    assert.equal(a.caps.get(urlOf(v1, 'shots/board.png')), I.SHOT_MAX_BYTES, 'a shot is downloaded with the shot cap');
+    assert.equal(a.caps.get(v1.url), I.MAX_ARCHIVE_BYTES, 'an archive with the archive cap');
+  });
+
+  test('SH-build-shared: one shot named by two versions and two listings gives one file and one row', async () => {
+    const v1 = tver('1.0.0', A1, { screenshots: [shotItem('shots/board.png', PNG)] });
+    const v2 = tver('1.1.0', A2, { screenshots: [shotItem('shots/board.png', PNG)] });
+    const t1 = tver('2.0.0', TH, { screenshots: [shotItem('board.png', PNG)] }, 'theme');
+    const files = archFiles([v1, A1], [v2, A2], [t1, TH]);
+    for (const v of [v1, v2]) files.set(urlOf(v, 'shots/board.png'), PNG);
+    files.set(urlOf(t1, 'board.png'), PNG);
+    const { r, out, rows } = await run([pluginEntry([v2, v1]), themeEntry([t1])], files);
+    assert.equal(r.ok, true, r.why);
+    assert.deepEqual(fs.readdirSync(path.join(out, 'shots')), [`${sha(PNG)}.png`]);
+    assert.equal(rows.filter(x => x.name.startsWith('shots/')).length, 1);
+    assert.equal(rows.length, 4);
+  });
+
+  test('SH-build-c5: a shot from the author with another SHA-256 fails the build (C5)', async () => {
+    const v1 = tver('1.0.0', A1, { screenshots: [shotItem('shots/board.png', PNG)] });
+    const files = archFiles([v1, A1]);
+    files.set(urlOf(v1, 'shots/board.png'), pngBytes(1280, 800, 1));
+    const { r, out, list } = await run([pluginEntry([v1])], files);
+    assert.equal(r.ok, false);
+    assert.match(r.why, /dev\.example\.intel 1\.0\.0: screenshot shots\/board\.png: C5 .*size or SHA-256/);
+    assert.ok(!fs.existsSync(out) && !fs.existsSync(list), 'nothing is kept');
+  });
+
+  test('SH-build-c4: a shot the author does not serve fails the build (C4)', async () => {
+    const v1 = tver('1.0.0', A1, { screenshots: [shotItem('shots/board.png', PNG)] });
+    const { r } = await run([pluginEntry([v1])], archFiles([v1, A1]));
+    assert.equal(r.ok, false);
+    assert.match(r.why, /screenshot shots\/board\.png: C4 /);
+  });
+
+  test('SH-build-type: PNG bytes declared as a .webp shot fail the build (the header, never the name)', async () => {
+    const v1 = tver('1.0.0', A1, { screenshots: [shotItem('shots/board.webp', PNG)] });
+    const files = archFiles([v1, A1]); files.set(urlOf(v1, 'shots/board.webp'), PNG);
+    const { r } = await run([pluginEntry([v1])], files);
+    assert.equal(r.ok, false);
+    assert.match(r.why, /screenshot shots\/board\.webp: C5 the file's header is png 1280x800, not the declared webp 1280x800/);
+  });
+
+  test('SH-build-sides: sides that differ from the declared width and height fail the build', async () => {
+    const v1 = tver('1.0.0', A1, { screenshots: [shotItem('shots/board.png', PNG, { width: 1000 })] });
+    const files = archFiles([v1, A1]); files.set(urlOf(v1, 'shots/board.png'), PNG);
+    const { r } = await run([pluginEntry([v1])], files);
+    assert.equal(r.ok, false);
+    assert.match(r.why, /header is png 1280x800, not the declared png 1000x800/);
+  });
+
+  test('SH-build-not-an-image: bytes that are no still image fail the build', async () => {
+    const junk = Buffer.from('not an image at all, but of some length'); 
+    const v1 = tver('1.0.0', A1, { screenshots: [shotItem('shots/board.png', junk)] });
+    const files = archFiles([v1, A1]); files.set(urlOf(v1, 'shots/board.png'), junk);
+    const { r } = await run([pluginEntry([v1])], files);
+    assert.equal(r.ok, false);
+    assert.match(r.why, /not a still PNG or WebP/);
+  });
+
+  test('SH-build-cache: the second build reads archives and shots from the cache', async () => {
+    const v1 = tver('1.0.0', A1, { screenshots: [shotItem('shots/board.png', PNG)] });
+    const files = archFiles([v1, A1]); files.set(urlOf(v1, 'shots/board.png'), PNG);
+    const first = await run([pluginEntry([v1])], files, { name: 'one' });
+    assert.equal(first.r.ok, true, first.r.why);
+    assert.equal(first.a.calls.length, 2);
+    assert.ok(fs.existsSync(path.join(first.T, 'cache', `${sha(PNG)}.png`)), 'the shot is kept as <sha>.<ext>');
+    const tree = path.join(first.T, 'tree'), a = author(new Map());
+    const r = await buildIndex({ tree, prefix: PFX, out: path.join(first.T, 'out-two'), cache: path.join(first.T, 'cache'), download: a.download });
+    assert.equal(r.ok, true, r.why);
+    assert.equal(a.calls.length, 0, 'no download');
+  });
+
+  test('SH-build-cap: obtainFile and fromMirror use the cap of the kind', async () => {
+    const T = tempDir('shots-cap');
+    const over = I.SHOT_MAX_BYTES + 1;
+    const pace = pacer();
+    // a pinned size over the shot cap is never asked of the mirror; the same size is fine for an archive-sized cap
+    const m = await fromMirror({ sha256: SHOT_D, size: over }, 'http://127.0.0.1:9/v1/', `shots/${SHOT_D}.png`, I.SHOT_MAX_BYTES, pace);
+    assert.deepEqual(m, { ok: false, why: 'the entry pins no size the app reads' });
+    // a mirror that answers more than the pinned size is refused by the capped read
+    const body = Buffer.alloc(over, 1);
+    const srv = http.createServer((q, res) => { res.writeHead(200, { 'Content-Length': body.length }); res.end(body); });
+    await new Promise(r => srv.listen(0, '127.0.0.1', r));
+    try {
+      const url = `http://127.0.0.1:${srv.address().port}/v1/`;
+      const wide = await fromMirror({ sha256: sha(body), size: over }, url, `archives/${sha(body)}.zip`, I.MAX_ARCHIVE_BYTES, pace);
+      assert.equal(wide.ok, true, 'the archive cap lets a 1 MiB + 1 file through');
+      const small = await fromMirror({ sha256: sha(body), size: 100 }, url, `shots/${sha(body)}.png`, I.SHOT_MAX_BYTES, pace);
+      assert.equal(small.ok, false, 'a reply over the pinned size is refused');
+      const got = await obtainFile({ url: 'https://127.0.0.1/x.png', sha256: sha(body), size: over, ext: 'png', mirrorName: `shots/${sha(body)}.png` },
+        { cache: T, maxBytes: I.SHOT_MAX_BYTES, mirror: url, pace, download: async () => ({ ok: false, error: 'http_404', why: 'HTTP 404' }) });
+      assert.equal(got.ok, false);
+      assert.match(got.why, /the mirror: the entry pins no size the app reads/);
+    } finally { srv.close(); }
+  });
+
+  test('SH-build-cache-cap: a cached shot over the shot cap is refused', async () => {
+    const T = tempDir('shots-cachecap');
+    fs.writeFileSync(path.join(T, `${SHOT_D}.png`), Buffer.alloc(I.SHOT_MAX_BYTES + 1));
+    const got = await obtainFile({ url: 'https://127.0.0.1/x.png', sha256: SHOT_D, size: 9, ext: 'png', mirrorName: `shots/${SHOT_D}.png` }, { cache: T, maxBytes: I.SHOT_MAX_BYTES });
+    assert.equal(got.ok, false);
+    assert.match(got.why, /at most 1048576 bytes/);
   });
 });

@@ -22,6 +22,7 @@ const require = createRequire(import.meta.url);
 const I = require(path.join(VENDOR, 'host', 'dist', 'market', 'indexformat.js'));
 const S = require(path.join(VENDOR, 'host', 'dist', 'minisign.js'));
 const T = require(path.join(VENDOR, 'host', 'dist', 'trustkeys.js'));
+const SI = require(path.join(VENDOR, 'host', 'dist', 'market', 'shotimage.js'));
 
 const DAY = 86_400_000;
 /** The prefix of each publish target (plan 4.2); the app reads only `production`. */
@@ -65,50 +66,55 @@ export const refusalLines = (r, max = 20) => `${r.stderr}\n${r.stdout}`.split('\
 let mirrorPace = null;
 
 /**
- * The mirror's copy of `v`: `<mirror>archives/<sha256>.zip`, at most the pinned size, used only when it is the pinned size and SHA-256.
- * Resolves {ok: true, bytes} or {ok: false, why}.
+ * The mirror's copy of `v`: `<mirror><name>` (`archives/<sha256>.zip` or `shots/<sha256>.<ext>`), at most `maxBytes` and the pinned size,
+ * used only when it is the pinned size and SHA-256. Resolves {ok: true, bytes} or {ok: false, why}.
  */
-async function fromMirror(v, mirror, pace) {
-  if (!Number.isSafeInteger(v.size) || v.size < 1 || v.size > I.MAX_ARCHIVE_BYTES) return { ok: false, why: 'the entry pins no size the app reads' };
-  const r = await getLive(`${mirror}archives/${v.sha256}.zip`, v.size, pace, 600_000);
+export async function fromMirror(v, mirror, name, maxBytes, pace) {
+  if (!Number.isSafeInteger(v.size) || v.size < 1 || v.size > maxBytes) return { ok: false, why: 'the entry pins no size the app reads' };
+  const r = await getLive(`${mirror}${name}`, v.size, pace, 600_000);
   if (!r.ok) return { ok: false, why: r.why };
   if (sha256(r.bytes) !== v.sha256) return { ok: false, why: 'the mirror copy is not the pinned size and SHA-256' }; // at most v.size bytes arrived
   return { ok: true, bytes: r.bytes };
 }
 
 /**
- * The archive of an entry version {url, sha256, size}: the cached copy `<cache>/<sha256>.zip` when there is one; else, with `mirror` (a
- * prefix such as the production one), the mirror's `archives/<sha256>.zip` when it is the pinned size and SHA-256, so a version already
- * live never depends on its author's URL; else downloaded from its author's URL (C4). What arrives is kept in the cache under its own
- * hash. Resolves {ok: true, bytes, file} or {ok: false, check: 'C4', error, why}. The caller checks the size and SHA-256 (C5): a cached
- * copy is never trusted to match its name.
+ * A file of an entry version, `v` = {url, sha256, size, ext, mirrorName}: an archive (`ext` zip, `mirrorName` archives/<sha256>.zip, cap
+ * I.MAX_ARCHIVE_BYTES) or a screenshot (`png` or `webp`, shots/<sha256>.<ext>, cap I.SHOT_MAX_BYTES); `maxBytes` is that cap. The cached
+ * copy `<cache>/<sha256>.<ext>` when there is one; else, with `mirror` (a prefix such as the production one), the mirror's copy when it is the
+ * pinned size and SHA-256, so a version already live never depends on its author's URL; else downloaded from its author's URL (C4). What
+ * arrives is kept in the cache under its own hash. Resolves {ok: true, bytes, file} or {ok: false, check: 'C4', error, why}. The caller
+ * checks the size and SHA-256 (C5): a cached copy is never trusted to match its name.
  */
-export async function obtainArchive(v, { cache, download = downloadArchive, mirror = null, pace = null }) {
+export async function obtainFile(v, { cache, maxBytes, download = downloadArchive, mirror = null, pace = null }) {
   if (typeof v?.sha256 !== 'string' || !SHA_RE.test(v.sha256)) return { ok: false, check: 'C4', error: 'bad_entry', why: 'the entry names no SHA-256' };
-  const f = path.join(cache, `${v.sha256}.zip`);
+  const ext = v.ext;
+  const f = path.join(cache, `${v.sha256}.${ext}`);
   let st = null;
   try { st = fs.lstatSync(f); } catch { /* not cached */ }
   if (st) {
-    if (!st.isFile() || st.size > I.MAX_ARCHIVE_BYTES) return { ok: false, check: 'C4', error: 'cache', why: `the cached copy is not a regular file of at most ${I.MAX_ARCHIVE_BYTES} bytes` };
+    if (!st.isFile() || st.size > maxBytes) return { ok: false, check: 'C4', error: 'cache', why: `the cached copy is not a regular file of at most ${maxBytes} bytes` };
     return { ok: true, bytes: fs.readFileSync(f), file: f };
   }
   const keep = (bytes, hash) => {
-    const g = path.join(cache, `${hash}.zip`);
+    const g = path.join(cache, `${hash}.${ext}`);
     try { fs.writeFileSync(g, bytes, { flag: 'wx' }); } catch (e) {
-      if (e?.code !== 'EEXIST') return { ok: false, check: 'C4', error: 'disk', why: `the archive could not be kept (${e?.code ?? 'error'})` };
+      if (e?.code !== 'EEXIST') return { ok: false, check: 'C4', error: 'disk', why: `the file could not be kept (${e?.code ?? 'error'})` };
     }
     return { ok: true, bytes, file: g };
   };
   let missed = '';
   if (mirror) {
-    const m = await fromMirror(v, mirror, pace ?? (mirrorPace ??= pacer()));
+    const m = await fromMirror(v, mirror, v.mirrorName, maxBytes, pace ?? (mirrorPace ??= pacer()));
     if (m.ok) return keep(m.bytes, v.sha256);
     missed = `; the mirror: ${m.why}`;
   }
-  const d = await download(v.url);
+  const d = await download(v.url, { maxBytes });
   if (!d.ok) return { ok: false, check: 'C4', error: d.error, why: `${d.why}${missed}` };
   return keep(d.bytes, d.sha256);
 }
+
+/** The archive of an entry version {url, sha256, size}: obtainFile with the archive name and cap. */
+export const obtainArchive = (v, o) => obtainFile({ ...v, ext: 'zip', mirrorName: `archives/${v.sha256}.zip` }, { ...o, maxBytes: I.MAX_ARCHIVE_BYTES });
 
 /** The JSON file `name` of `dir`: {value}, {missing: true} or {why}. */
 export function readJson(dir, name) {
@@ -149,13 +155,29 @@ export async function buildIndex({ tree, prefix, out, cache, archivesJson, downl
       const v = entries.find(e => e.id === id).versions.find(x => x.version === version);
       kept.push({ id, v });
       return path.join(store, `${v.sha256}.zip`);
-    });
+    }, (sha, ext) => path.join(store, `${sha}.${ext}`));
     const archives = new Map();
     for (const { id, v } of kept) {
       const got = await obtainArchive(v, { cache: store, download, mirror });
       if (!got.ok) return refuse(`${id} ${v.version}: C4 ${got.why}`);
       if (got.bytes.length !== v.size || sha256(got.bytes) !== v.sha256) return refuse(`${id} ${v.version}: C5 the archive's size or SHA-256 is not the one the entry pins`);
       if (!archives.has(v.sha256)) archives.set(v.sha256, { name: `archives/${v.sha256}.zip`, sha256: v.sha256, size: v.size, url: v.url });
+    }
+    // SHOTS D3: every screenshot of every built version, one file and one row per name however many versions or listings name it.
+    const shots = new Map();
+    for (const { id, v } of kept) for (const s of v.screenshots ?? []) {
+      const ext = s.path.slice(s.path.lastIndexOf('.') + 1);
+      const name = `shots/${s.sha256}.${ext}`;
+      const at = `${id} ${v.version}: screenshot ${s.path}`;
+      const url = I.shotUrlOf(v.url, s.path);
+      const got = await obtainFile({ url, sha256: s.sha256, size: s.size, ext, mirrorName: name }, { cache: store, maxBytes: I.SHOT_MAX_BYTES, download, mirror });
+      if (!got.ok) return refuse(`${at}: C4 ${got.why}`);
+      if (got.bytes.length !== s.size || sha256(got.bytes) !== s.sha256) return refuse(`${at}: C5 the file's size or SHA-256 is not the one the entry pins`);
+      const seen = SI.sniffShot(got.bytes);
+      if (!seen || seen.type !== ext || seen.width !== s.width || seen.height !== s.height) {
+        return refuse(`${at}: C5 the file's header is ${seen ? `${seen.type} ${seen.width}x${seen.height}` : 'not a still PNG or WebP'}, not the declared ${ext} ${s.width}x${s.height}`);
+      }
+      if (!shots.has(name)) shots.set(name, { name, sha256: s.sha256, size: s.size, url });
     }
     const src = path.join(work, 'source.json');
     fs.writeFileSync(src, JSON.stringify(source, null, 2));
@@ -170,7 +192,7 @@ export async function buildIndex({ tree, prefix, out, cache, archivesJson, downl
     if (bound) return refuse(bound);
     const head = I.parseIndexHead(headBytes, prefix);
     const catalogName = head.catalog.url.slice(prefix.length);
-    const list = [...archives.values()].sort((x, y) => (x.name < y.name ? -1 : 1));
+    const list = [...archives.values(), ...shots.values()].sort((x, y) => (x.name < y.name ? -1 : 1));
     if (archivesJson) fs.writeFileSync(archivesJson, `${JSON.stringify(list, null, 2)}\n`, { flag: 'wx' });
     made = false; // kept
     return { ok: true, headBytes, head, catalogName, catalogBytes: fs.readFileSync(path.join(out, ...catalogName.split('/'))), archives: list };
@@ -263,8 +285,13 @@ export const liveVerifies = (live) => live?.status === 'ok';
 export const notBroken = (live, keyText) => `NOT BROKEN: the live index verifies with ${keyText} (the head generated ${live.head.generated}, ${live.catalogName}); `
   + 'repair (recovery R2) is only for a live index that does not verify: dispatch publish.yml without repair';
 
-/** One live archive `name` (archives/<name>.zip) of `size` bytes into `file`, checked against `sha`: null, or why it failed. */
-export async function fetchArchive(prefix, name, size, sha, file, pace) {
+/**
+ * One live file `name` (archives/<sha>.zip or shots/<sha>.<png|webp>) of `size` bytes into `file`, checked against `sha`: null, or why it
+ * failed. The declared size is the cap, and it may not exceed the cap of the name's kind (MAX_ARCHIVE_BYTES or SHOT_MAX_BYTES).
+ */
+export async function fetchFile(prefix, name, size, sha, file, pace) {
+  const cap = name.startsWith('shots/') ? I.SHOT_MAX_BYTES : I.MAX_ARCHIVE_BYTES;
+  if (!Number.isSafeInteger(size) || size < 1 || size > cap) return `${name}: the live catalog names a size over ${cap} bytes`;
   const r = await getLive(`${prefix}${name}`, size, pace, 600_000);
   if (!r.ok) return `${name}: ${r.why}`;
   if (r.bytes.length !== size || sha256(r.bytes) !== sha) return `${name}: its size or SHA-256 is not the one the live catalog names`;

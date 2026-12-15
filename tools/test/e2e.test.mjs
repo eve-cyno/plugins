@@ -11,7 +11,7 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import { throwawaySigner } from '../lib/throwaway.mjs';
 import { HEAD_MAX_AGE_MS, LIFETIME_MS, headBoundsProblem, obtainArchive } from '../lib/indexbuild.mjs';
-import { ROOT, cacheArchive, cleanup, manifest, pluginEntry, pluginZip, run, sha, tempDir, themeEntry, themeZip, version, writeTree } from './trees.mjs';
+import { ROOT, cacheArchive, cleanup, manifest, pluginEntry, pluginZip, pngBytes, run, sha, shotItem, tempDir, themeEntry, themeZip, version, webpBytes, writeTree } from './trees.mjs';
 
 const require = createRequire(import.meta.url);
 const I = require(path.join(ROOT, 'vendor', 'eve-cyno-host', 'host', 'dist', 'market', 'indexformat.js'));
@@ -302,6 +302,77 @@ describe('E2E live reads of build-index.mjs', () => {
     assert.equal(ok.code, 0, ok.stdout + ok.stderr);
     assert.match(ok.stdout, /^PASS main the live catalog is main's/m);
     assert.equal(fs.readFileSync(same, 'utf8'), 'needed=false\n');
+  });
+});
+
+describe('E2E resign shots', () => {
+  const PNG = pngBytes(1280, 800), WEBP = webpBytes(1280, 800, 4);
+  const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+  const S1 = shotItem('shots/board.png', PNG), S2 = shotItem('shots/map.webp', WEBP);
+  const shotEntries = () => [
+    pluginEntry([version('1.1.0', A110, { screenshots: [S1, S2] }), version('1.0.0', A100, { screenshots: [S1] })]),
+    themeEntry([version('2.0.0', DUSK, { screenshots: [S1] }, 'theme')]),
+  ];
+  const names = [`shots/${sha(PNG)}.png`, `shots/${sha(WEBP)}.webp`];
+
+  test('E2E-resign-shots: a live catalog with shots (one shared by three versions) is resigned, each file once, and verifies', async () => {
+    const cache = path.join(T, 'cache');
+    fs.writeFileSync(path.join(cache, `${sha(PNG)}.png`), PNG);
+    fs.writeFileSync(path.join(cache, `${sha(WEBP)}.webp`), WEBP);
+    const tree = writeTree(path.join(T, 'tree-shots'), { entries: shotEntries(), revoked: [] });
+    const live = path.join(T, 'index-shots');
+    const b = await build(live, tree, ['--archives-json', path.join(T, 'shots-build.json')]);
+    assert.equal(b.code, 0, b.stdout + b.stderr);
+    assert.deepEqual(fs.readdirSync(path.join(live, 'shots')).sort(), names.map(n => n.slice(6)).sort(), 'the build writes each shot once');
+    assert.equal(JSON.parse(fs.readFileSync(path.join(T, 'shots-build.json'), 'utf8')).filter(x => x.name.startsWith('shots/')).length, 2);
+    signFolder(live);
+    servedRoot = live;
+    await sleep(1100); // the re-signed head is newer than the live one
+
+    const out = path.join(T, 'resigned-shots'), list = path.join(T, 'resign-shots.json');
+    const r = await run('tools/build-index.mjs', ['resign', '--out', out, '--archives-json', list, '--tree', tree, ...keyArgs()]);
+    assert.equal(r.code, 0, r.stdout + r.stderr);
+    assert.deepEqual(fs.readdirSync(path.join(out, 'shots')).sort(), names.map(n => n.slice(6)).sort(), 'signed/shots holds each file once (the desktop --resign copied them)');
+    const rows = JSON.parse(fs.readFileSync(list, 'utf8'));
+    assert.deepEqual(rows.map(x => x.name).sort(), [...[A110, A100, DUSK].map(a => `archives/${sha(a)}.zip`), ...names].sort(), 'one row per archive and per shot');
+    const row = rows.find(x => x.name === names[0]);
+    assert.deepEqual(row, { name: names[0], sha256: sha(PNG), size: PNG.length, url: `${P}${names[0]}` });
+    signFolder(out);
+    const v = await verify([out, '--archives']);
+    assert.equal(v.code, 0, v.stdout + v.stderr);
+
+    // treeDiff of the live catalog against its own tree is empty (resign-check passes the main check)
+    const outputs = path.join(T, 'shots-outputs.txt');
+    fs.writeFileSync(outputs, '');
+    const same = await run('tools/build-index.mjs', ['resign-check', '--outputs', outputs, '--tree', tree, ...keyArgs()]);
+    assert.equal(same.code, 0, same.stdout + same.stderr);
+    assert.match(same.stdout, /^PASS main the live catalog is main's/m);
+  });
+
+  test('E2E-resign-shots-bytes: a live shot whose bytes do not match the catalog fails the resign', async () => {
+    const live = path.join(T, 'index-shots');
+    const bad = path.join(T, 'index-shots-bad');
+    fs.cpSync(live, bad, { recursive: true });
+    const f = path.join(bad, 'shots', `${sha(PNG)}.png`);
+    const b = Buffer.from(PNG); b[b.length - 1] ^= 0xff; // the same size, other bytes
+    fs.writeFileSync(f, b);
+    servedRoot = bad;
+    const out = path.join(T, 'resigned-shots-bad');
+    const r = await run('tools/build-index.mjs', ['resign', '--out', out, '--tree', path.join(T, 'tree-shots'), ...keyArgs()]);
+    assert.equal(r.code, 1, r.stdout + r.stderr);
+    assert.match(r.stderr, /^REFUSED: a live screenshot: shots\/[0-9a-f]{64}\.png: its size or SHA-256 is not the one the live catalog names/m);
+    assert.ok(!fs.existsSync(out), 'nothing is written');
+    servedRoot = path.join(T, 'index');
+  });
+
+  // Task 3.4 owns tools/publish/upload.mjs: its step 2 still counts archives only, so it refuses an archives.json that lists shots.
+  test('E2E-resign-shots-upload: upload.mjs --resign accepts the list stepResign writes', { todo: 'Task 3.4: upload.mjs step 2 counts shots' }, async () => {
+    const out = path.join(T, 'resigned-shots'), inDir = path.join(T, 'upload-in');
+    fs.cpSync(out, inDir, { recursive: true });
+    fs.copyFileSync(path.join(T, 'resign-shots.json'), path.join(inDir, 'archives.json'));
+    const r = await run('tools/publish/upload.mjs', ['--resign', '--in', inDir, '--summary', path.join(T, 'upload-summary.md'), '--tree', path.join(T, 'tree-shots'), ...keyArgs()],
+      { env: { HEAD_SHA256: sha(fs.readFileSync(path.join(inDir, 'index.json'))) } });
+    assert.doesNotMatch(r.stdout + r.stderr, /archives\.json/, 'step 2 accepts the list (a later step may refuse: no R2 here)');
   });
 });
 

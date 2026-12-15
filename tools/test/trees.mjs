@@ -82,3 +82,19 @@ export function run(script, args, { env = {}, timeoutMs = 300_000 } = {}) {
 }
 /** The output lines that start with `word`. */
 export const linesOf = (out, word) => out.split('\n').filter(l => l.startsWith(word));
+
+/** A still PNG the app's sniffer accepts (signature, IHDR, one IDAT, IEND; no CRC is checked) with `w` x `h` declared; `pad` extra bytes. */
+export function pngBytes(w = 1280, h = 800, pad = 0) {
+  const chunk = (type, data) => { const b = Buffer.alloc(12 + data.length); b.writeUInt32BE(data.length, 0); b.write(type, 4, 'latin1'); data.copy(b, 8); return b; };
+  const ihdr = Buffer.alloc(13); ihdr.writeUInt32BE(w, 0); ihdr.writeUInt32BE(h, 4); ihdr[8] = 8; ihdr[9] = 2;
+  return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk('IHDR', ihdr), chunk('IDAT', Buffer.alloc(8 + pad, 7)), chunk('IEND', Buffer.alloc(0))]);
+}
+/** A still lossless WebP the app's sniffer accepts, `w` x `h` declared; `pad` extra bytes in the chunk. */
+export function webpBytes(w = 1280, h = 800, pad = 0) {
+  const data = Buffer.alloc(6 + pad, 0);
+  data[0] = 0x2f; data.writeUInt32LE(((w - 1) | ((h - 1) << 14)) >>> 0, 1);
+  const body = Buffer.concat([Buffer.from('WEBP'), Buffer.from('VP8L'), Buffer.from(new Uint32Array([data.length]).buffer), data]);
+  return Buffer.concat([Buffer.from('RIFF'), Buffer.from(new Uint32Array([body.length]).buffer), body]);
+}
+/** The entry item of a screenshot file `bytes` named `p`. */
+export const shotItem = (p, bytes, over = {}) => ({ path: p, caption: 'The intel board', width: 1280, height: 800, size: bytes.length, sha256: sha(bytes), ...over });
