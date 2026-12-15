@@ -1,12 +1,20 @@
 // Tests SH-*: screenshots in entry versions (SHOTS D2-D4, D9; tools/lib/entries.mjs): the schema, the path and URL checks over the
-// vendored host's shotPathOk and shotUrlOf, the host's shotsProblem on the built catalog version, the repo byte policy (C10), C8 on a
+// vendored host's shotPathOk and shotUrlOf, the host's shotsProblem on the built catalog version, the repo byte policy (C19), C8 on a
 // merged version, C9 mirror names of shots, and the index-build mapping. The rules are the vendored host's; this file copies none.
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import { createRequire } from 'node:module';
+import path from 'node:path';
 import { describe, test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import {
   checkEntry, checkVersionRules, checkMirrorName, checkCatalogMirrors, shotMirrorUrl, toListing, toIndexSource, MARKET_URL_PREFIX,
   SHOT_POLICY_BYTES,
 } from '../lib/entries.mjs';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+const require = createRequire(import.meta.url);
+const I = require(path.join(ROOT, 'vendor', 'eve-cyno-host', 'host', 'dist', 'market', 'indexformat.js'));
 
 const SHA_A = 'a'.repeat(64);
 const SHA_B = 'b'.repeat(64);
@@ -39,6 +47,14 @@ const has = (list, check, re) => list.some(p => p.check === check && (re ? re.te
 const show = (list) => JSON.stringify(list);
 
 describe('SH schema', () => {
+  test('SH-schema-max: the schema caps screenshots at the host SHOT_MAX', () => {
+    const schema = JSON.parse(fs.readFileSync(path.join(ROOT, 'schemas', 'entry.v1.json'), 'utf8'));
+    const caps = [];
+    const walk = (n) => { if (n && typeof n === 'object') for (const [k, v] of Object.entries(n)) { if (k === 'screenshots' && v?.maxItems !== undefined) caps.push(v.maxItems); walk(v); } };
+    walk(schema);
+    assert.ok(caps.length > 0, 'the schema has a screenshots maxItems');
+    assert.deepEqual(caps, caps.map(() => I.SHOT_MAX));
+  });
   test('SH-ok: one and five shots pass, with and without the shots/ prefix', () => {
     assert.deepEqual(checkEntry(withShots([shot('shots/board.webp', SHOT_D)])), []);
     const five = ['a', 'b', 'c', 'd', 'e'].map((n, i) => shot(`shots/${n}.png`, String(i + 1).repeat(64)));
@@ -112,7 +128,10 @@ describe('SH host rules on the built catalog version', () => {
   test('SH-host-limits: the host shotsProblem names the field (side, pixels, size, caption)', () => {
     for (const [extra, field] of [
       [{ width: 319 }, 'width'], [{ height: 2561 }, 'height'], [{ width: 2560, height: 2560 }, 'pixels'],
-      [{ size: 1_048_577 }, 'size'], // C10 too, and the host check still runs [{ caption: 'x'.repeat(121) }, 'caption'], [{ caption: '' }, 'caption'], [{ caption: 'two\nlines' }, 'caption'],
+      [{ size: 1_048_577 }, 'size'], // C19 too, and the host check still runs
+      [{ caption: 'x'.repeat(121) }, 'caption'],
+      [{ caption: '' }, 'caption'],
+      [{ caption: 'two\nlines' }, 'caption'],
       [{ sha256: 'D'.repeat(64) }, 'sha256'],
     ]) {
       const r = checkEntry(withShots([shot('shots/a.png', SHOT_D, extra)]));
@@ -130,14 +149,14 @@ describe('SH host rules on the built catalog version', () => {
   });
 });
 
-describe('SH C10 repo byte policy', () => {
+describe('SH C19 repo byte policy', () => {
   test('SH-policy: 307,200 bytes pass, 307,201 are refused as a repo policy', () => {
     assert.equal(SHOT_POLICY_BYTES, 307_200);
     assert.deepEqual(checkEntry(withShots([shot('shots/a.png', SHOT_D, { size: 307_200 })])), []);
     const r = checkEntry(withShots([shot('shots/a.png', SHOT_D, { size: 307_201 })]));
-    assert.ok(has(r, 'C10', /screenshots\[0\].*307201.*repo policy.*307200/), show(r));
+    assert.ok(has(r, 'C19', /screenshots\[0\].*307201.*repo policy.*307200/), show(r));
     const both = checkEntry(withShots([shot('A.png', SHOT_D, { size: 307_201 })]));
-    assert.ok(has(both, 'C1', /path/) && has(both, 'C10', /repo policy/), `a path refusal and the policy are both reported: ${show(both)}`);
+    assert.ok(has(both, 'C1', /path/) && has(both, 'C19', /repo policy/), `a path refusal and the policy are both reported: ${show(both)}`);
   });
 });
 
@@ -178,6 +197,10 @@ describe('SH C9 mirror names', () => {
       assert.match(checkMirrorName(u, SHOT_D, 'shot') ?? '', /mirror/, String(u));
     }
     assert.match(checkMirrorName(shotMirrorUrl(SHOT_D, 'png'), SHOT_D) ?? '', /mirror/, 'a shot name is not an archive name');
+  });
+  test('SH-c9-kind: an unknown kind throws instead of falling back to the archive rule', () => {
+    assert.throws(() => checkMirrorName(shotMirrorUrl(SHOT_D, 'png'), SHOT_D, 'shots'), /kind/);
+    assert.throws(() => checkMirrorName(shotMirrorUrl(SHOT_D, 'png'), SHOT_D, null), /kind/);
   });
   test('SH-c9-catalog: the listing carries shot mirror URLs; a tampered one is named by id and version', () => {
     const l = toListing(withShots([shot('shots/a.png', SHOT_D), shot('b.webp', SHOT_E)]));

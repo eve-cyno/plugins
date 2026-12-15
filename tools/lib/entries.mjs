@@ -1,5 +1,5 @@
 // Entries of the index repository: reading entries/*.json, and the checks C1 (shape), C2 (id), C8 (version rules), C9 (mirror
-// name) and C10's screenshot byte policy, plus the mapping to the source format of the vendored index-build.mjs. Every rule the client has comes from the vendored
+// name) and C19's screenshot byte policy, plus the mapping to the source format of the vendored index-build.mjs. Every rule the client has comes from the vendored
 // host modules (vendor/eve-cyno-host/host/dist); this file copies none of them.
 // A check returns problems: [{check, file?, message}]; an empty list passes. No check throws on hostile input.
 import crypto from 'node:crypto';
@@ -41,8 +41,10 @@ const shotExt = (p) => p.slice(p.lastIndexOf('.') + 1);
 /**
  * C9: null when `url` is exactly the mirror URL of `sha256`, else the reason. `kind` 'archive' (the default) wants
  * `archives/<sha256>.zip`; 'shot' wants `shots/<sha256>.png` or `shots/<sha256>.webp`. Neither kind accepts the other's name.
+ * Any other `kind` throws.
  */
 export function checkMirrorName(url, sha256, kind = 'archive') {
+  if (kind !== 'archive' && kind !== 'shot') throw new Error(`checkMirrorName: unknown kind ${JSON.stringify(kind)}`);
   const it = typeof url === 'string' ? JSON.stringify(url.slice(0, 200)) : typeof url;
   if (kind === 'shot') {
     const ok = typeof sha256 === 'string' && (url === shotMirrorUrl(sha256, 'png') || url === shotMirrorUrl(sha256, 'webp'));
@@ -73,8 +75,9 @@ export function checkCatalogMirrors(catalog) {
 }
 
 /**
- * C10, a repository policy and not a host rule: a screenshot is at most 300 KiB (the app takes up to SHOT_MAX_BYTES, 1 MiB). It can
- * change without an app release (SHOTS D4).
+ * C19, a repository policy and not a host rule: a screenshot is at most 300 KiB (the app takes up to SHOT_MAX_BYTES, 1 MiB). It can
+ * change without an app release (SHOTS D4). The policy runs on every version of every entry, merged and unlisted ones too, and C8
+ * forbids editing a merged version, so this value may only be raised: lowering it first needs the check scoped to added versions.
  */
 export const SHOT_POLICY_BYTES = 307_200;
 
@@ -168,7 +171,7 @@ export function checkEntry(entry) {
 /**
  * The screenshots of one shape-valid version whose archive URL passed (SHOTS D2): each path is the host's shotPathOk, the URL the
  * host fetches it from (shotUrlOf, resolved against the archive URL) passes urlProblem as the archive URL does, no two items share a
- * path or a SHA-256 (C1, returned), and each is within the repository's byte policy (C10, pushed to `policy`). The host's own limits
+ * path or a SHA-256 (C1, returned), and each is within the repository's byte policy (C19, pushed to `policy`). The host's own limits
  * are read in hostProblems.
  */
 function shotProblems(entry, v, policy) {
@@ -186,7 +189,7 @@ function shotProblems(entry, v, policy) {
     }
     if (shas.has(s.sha256)) out.push(prob('C1', `${at}[${i}].sha256 names a file twice in this version`));
     shas.add(s.sha256);
-    if (s.size > SHOT_POLICY_BYTES) policy.push(prob('C10', `${at}[${i}].size ${s.size} bytes is over the repo policy of ${SHOT_POLICY_BYTES} bytes (this repository's limit, not the app's, which is ${I.SHOT_MAX_BYTES})`));
+    if (s.size > SHOT_POLICY_BYTES) policy.push(prob('C19', `${at}[${i}].size ${s.size} bytes is over the repo policy of ${SHOT_POLICY_BYTES} bytes (this repository's limit, not the app's, which is ${I.SHOT_MAX_BYTES})`));
   });
   return out;
 }
