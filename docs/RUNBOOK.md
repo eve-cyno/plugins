@@ -56,7 +56,7 @@ local replace refs, or the index that `tools/check.mjs` lists with `git ls-files
 `tools/lib/gitsafe.mjs` removes and its replace refs switch stay as hardening. The writer of the R2 bucket or the edge is a third
 party the gates do not stop from writing; its reach is limited to availability (the index goes missing or stale) and rollback (an
 older signed state is served), and the defense is the signed head with REPLAYED and swapped-row detection and the live checks of
-`tools/publish/upload.mjs` (lines 191-212).
+`tools/publish/upload.mjs` (lines 201-222).
 
 **The trusted worktree.** A pull request or a run's commit can change the tools themselves, so a tool run from the checkout under
 review prints whatever that change wants (a `tools/check.mjs` that never names `maintenance`, say). The coordinator therefore runs
@@ -836,6 +836,21 @@ eve-cyno/plugins --ref main -f target=test`, and the owner approves `mirror`. Th
    - `FAIL: <reason>` or `ERROR: <reason>` (exit 1): the trusted worktree stays where it is and the ledger gets no line. The
      coordinator reads the reason against "When a run is red"; nothing is approved until it is understood.
 
+**Screenshots in a publish** (a version's `screenshots`, entry format in CONTRIBUTING.md). They travel as archives do:
+- `archives.json` lists every file the catalog names, archives and screenshots alike, one row `{name, sha256, size, url}` each:
+  `archives/<sha256>.zip` or `shots/<sha256>.<png|webp>`. `upload` step 2 refuses a list that lacks a file the catalog names, holds one
+  it does not name, has a row whose `name` is not the file's SHA-256 with the png, webp or zip extension, or names a file twice
+  (`archives.json names a file twice`). One file may serve several versions or listings; it has one row. No workflow line changes.
+- Step 5 takes each screenshot from the mirror when it is there (its SHA-256 is checked), else from the archive cache, else from its
+  author's URL (`obtainFile` in `tools/lib/indexbuild.mjs`), as for archives, capped at 1 MiB (`SHOT_MAX_BYTES`). The build job
+  has already checked the header: PNG or WebP, not animated, the declared width and height.
+- Step 6 copies it create-only to `v1/shots/<sha256>.<png|webp>` with an immutable `Cache-Control`, before the catalog. The content type
+  is `image/png` or `image/webp` by the name (`contentTypeOf` in `tools/lib/r2.mjs`).
+- `verify-live.mjs` reads each screenshot over the prefix, with the archives, and `index-verify.mjs --archives` checks its SHA-256,
+  size and header. A screenshot served without an immutable `Cache-Control`, or with another `Content-Type` than its image type, is a
+  NOTE, not a failure.
+- C19 (300 KiB per screenshot) is this repository's policy and runs on every version, merged ones too; the app's own cap is 1 MiB.
+
 Every run has one commit (`github.sha`); `build` fails if that commit is no longer the head of `main`. **No run is ever re-run**, not
 even its failed jobs: the first step of every job fails on any attempt but the first. Dispatch a new run.
 
@@ -922,15 +937,19 @@ input names it exactly, one `<id> <versions>` per line; `build` fails otherwise.
 
 ## Takedown
 
-Removing an archive from the mirror (a legal notice, a leaked secret) is the owner's decision and is separate from a revocation. A revocation
-alone does not remove the archive; a takedown alone does not disable installed copies, so file both, in this order:
+Removing an archive or a screenshot from the mirror (a legal notice, a leaked secret, a picture that shows personal data) is the owner's
+decision and is separate from a revocation. A revocation alone does not remove the archive; a takedown alone does not disable
+installed copies, so file both, in this order. Unlisting or revoking a version removes its screenshots from the catalog with it, but the
+files stay in the mirror until step 2:
 
 1. The revocation (or unlisting) pull request is merged and published FIRST (`publish.yml`, `target: production`, PUBLISHED), and the live
-   catalog no longer names the archive's SHA-256 in any version (versions with the same bytes share one archive).
-2. Then the object `v1/archives/<sha256>.zip` is deleted from the bucket. No `publish.yml` run of a catalog that still names the archive
-   runs in between: a publish re-takes every archive its catalog names (the archive cache, else the mirror, else the author's URL,
-   `obtainArchive` in `tools/lib/indexbuild.mjs`) and its create-only upload (`If-None-Match: *`) succeeds on a deleted key, so the
-   archive comes back. Until such a catalog is replaced, `index-verify.mjs --live --archives` is red.
+   catalog no longer names the archive's SHA-256 (or the screenshot's) in any version (versions with the same bytes share one archive or
+   one screenshot).
+2. Then the object `v1/archives/<sha256>.zip` is deleted from the bucket, and for each screenshot to remove, the object
+   `v1/shots/<sha256>.<png|webp>`. No `publish.yml` run of a catalog that still names the archive or the screenshot
+   runs in between: a publish re-takes every archive and screenshot its catalog names (the cache, else the mirror, else the author's URL,
+   `obtainFile` in `tools/lib/indexbuild.mjs`) and its create-only upload (`If-None-Match: *`) succeeds on a deleted key, so the
+   file comes back. Until such a catalog is replaced, `index-verify.mjs --live --archives` is red.
 
 The remaining steps (record it, wait out the 4-hour edge cap or use the dashboard's Custom Purge by URL, re-read from two data centres:
 success is a 404 whatever `cf-cache-status` says) are in the infrastructure runbook for plugin hosting.
@@ -963,7 +982,7 @@ success is a 404 whatever `cf-cache-status` says) are in the infrastructure runb
 and a verification of the pair. Its outcomes:
 
 - **published:** the new pair verifies. The `upload` job succeeds, and the `verify` job then reads the live index back as the app reads it
-  (`tools/publish/verify-live.mjs`: signature, head, catalog and every archive, with the cache headers). A red `verify` is never re-run.
+  (`tools/publish/verify-live.mjs`: signature, head, catalog and every archive and screenshot, with the cache headers). A red `verify` is never re-run.
 - **unchanged** (red): the old pair verifies, or, on a true first publish, both objects are still absent. Nothing was published;
   dispatch a new run. After a first publish this run's `sign` succeeded, so the next run is no first publish: dispatch a repair run
   (recovery R2).

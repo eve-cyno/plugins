@@ -23,6 +23,12 @@ each WebAssembly file from the named source and compares the SHA-256, and it sca
 loads. Every other plugin's WebAssembly is read by a maintainer as above.
 There is no fixed review time.
 
+**Screenshots.** A maintainer reads every screenshot and its caption before a version that carries them is merged. A screenshot shows
+the plugin's own, real interface as it runs. It shows no personal data: no character names, wallets, chat or assets of a real player
+(use a test character with nothing in it, or blur the area). It carries no ads. It shows no game-client imagery beyond
+what the plugin itself draws. A caption says what the picture shows; it never advertises. A maintainer may ask for a new picture or
+a new version, and a version whose screenshots break this rule is revoked like any other version that breaks the policy.
+
 ## What we do not list
 
 Plugins that automate gameplay, send one input to several game clients, read the screen or the game window, touch the game client, its
@@ -33,9 +39,10 @@ refused unless its entry sets `firstParty`; only the project changes a `firstPar
 
 ## Mirroring
 
-By submitting an entry you allow EVE-Cyno to copy each listed archive, unchanged, to `plugins.eve-cyno.dev` and to serve it from there
-to users of the app, for as long as the version is listed or installed. The app downloads archives only from that copy, never from
-your server. The checks read a version already published from that copy too (against its SHA-256 and size); your link is needed while
+By submitting an entry you allow EVE-Cyno to copy each listed archive and each listed screenshot, unchanged, to `plugins.eve-cyno.dev`
+and to serve them from there to users of the app, for as long as the version is listed or installed. The app downloads archives
+and loads screenshots only from that copy, never from your server. It fetches a screenshot when the user opens the plugin's page; the
+server sees the requester's IP address and the time, and the app sends no account, character, cookie or query. The checks read a version already published from that copy too (against its SHA-256 and size); your link is needed while
 a version is added.
 
 ## Revocation
