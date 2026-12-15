@@ -394,6 +394,7 @@ describe('C4 download', () => {
     const r = await A.downloadArchive('https://pub.test/a.zip', local({ idleMs: 3000 }));
     assert.equal(r.ok, false);
     assert.equal(r.error, 'too_large');
+    assert.equal(r.why, `larger than ${I.MAX_ARCHIVE_BYTES} bytes`);
   });
 
   const chunked = (total) => (_req, res) => {
