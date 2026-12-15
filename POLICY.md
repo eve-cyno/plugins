@@ -40,10 +40,10 @@ refused unless its entry sets `firstParty`; only the project changes a `firstPar
 ## Mirroring
 
 By submitting an entry you allow EVE-Cyno to copy each listed archive and each listed screenshot, unchanged, to `plugins.eve-cyno.dev`
-and to serve them from there to users of the app, for as long as the version is listed or installed. The app downloads archives
-and loads screenshots only from that copy, never from your server. It fetches a screenshot when the user opens the plugin's page; the
-server sees the requester's IP address and the time, and the app sends no account, character, cookie or query. The checks read a version already published from that copy too (against its SHA-256 and size); your link is needed while
-a version is added.
+and to serve them from there to users of the app, for as long as the version is listed or installed. The app downloads archives and
+loads screenshots only from that copy, never from your server. It fetches a screenshot when the user opens the plugin's page; the
+server sees the requester's IP address and the time, and the app sends no account, character, cookie or query. The checks read a
+version already published from that copy too (against its SHA-256 and size); your link is needed while a version is added.
 
 ## Revocation
 

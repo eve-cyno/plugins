@@ -64,7 +64,7 @@ else R.pass('date', `generated ${d.head.generated}, not ahead of the server's cl
 const listed = (l) => `${l.slice(0, 5).join(', ')}${l.length > 5 ? ` and ${l.length - 5} more` : ''}`;
 const mutable = [d.catalogName, ...d.archives, ...d.shots].filter(n => !/(?:^|[\s,])immutable(?:$|[\s,])/i.test(d.served[n].cacheControl));
 if (mutable.length > 0) R.note(`served without an immutable Cache-Control: ${listed(mutable)}`);
-const imageType = (n) => (n.endsWith('.png') ? 'image/png' : 'image/webp');
+const imageType = (n) => { const t = { '.png': 'image/png', '.webp': 'image/webp' }[path.extname(n)]; if (!t) throw new Error(`${n}: not a .png or .webp name`); return t; };
 const mistyped = d.shots.filter(n => (d.served[n].contentType ?? '').split(';')[0].trim().toLowerCase() !== imageType(n))
   .map(n => `${n} (${d.served[n].contentType || 'none'}, not ${imageType(n)})`);
 if (mistyped.length > 0) R.note(`served with another Content-Type than its image type: ${listed(mistyped)}`);

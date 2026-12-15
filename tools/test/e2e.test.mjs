@@ -371,7 +371,11 @@ describe('E2E resign shots', () => {
     fs.copyFileSync(path.join(T, 'resign-shots.json'), path.join(inDir, 'archives.json'));
     const r = await run('tools/publish/upload.mjs', ['--resign', '--in', inDir, '--summary', path.join(T, 'upload-summary.md'), '--tree', path.join(T, 'tree-shots'), ...keyArgs()],
       { env: { HEAD_SHA256: sha(fs.readFileSync(path.join(inDir, 'index.json'))) } });
-    assert.doesNotMatch(r.stdout + r.stderr, /archives\.json/, 'step 2 accepts the list (a later step may refuse: no R2 here)');
+    const said = r.stdout + r.stderr;
+    assert.doesNotMatch(said, /archives\.json/, 'step 2 accepts the list');
+    assert.match(said, /; 3 archives and 2 screenshots$/m, 'the inputs step counts the shots it read from the list');
+    assert.equal(r.code, 1, said);
+    assert.match(said, /^REFUSED: not set in the environment mirror: R2_/m, 'it stops only where the run needs R2, which a test has not');
   });
 });
 
