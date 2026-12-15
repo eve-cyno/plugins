@@ -6,8 +6,12 @@
 // Build:
 // - <src.json> holds {plugins: [...], revoked: [...], flags?: {...}} (docs/release-checklist.md, "The plugin index"). Each listing
 //   version names its archive as a local .zip file, relative to the folder of <src.json>. Only the known fields are taken over.
+//   A version may list screenshots: [{file, caption, width, height, size, sha256}], each a local .png or .webp file (relative to the
+//   same folder) whose size, SHA-256, type (the header against the extension) and width and height must equal the declared values.
 // - It writes, in <out-dir> (a new folder; by convention under release-index/, which git ignores):
 //     archives/<sha256>.zip    a copy of each archive, named by its SHA-256 (content-addressed, so immutable);
+//     shots/<sha256>.<png|webp>  a copy of each screenshot file the versions list (only when there is one), named by its SHA-256 and
+//                              its type, one copy however many versions name it;
 //     catalog/<sha256>.json    the catalog, named by its own SHA-256;
 //     index.json               the head: generated now, expires --lifetime-days later (default 60, D36; at most 90, what the app
 //                              accepts), naming the catalog by URL, size and SHA-256.
@@ -17,8 +21,9 @@
 // Re-sign (before the head expires, checklist step 7):
 // - It verifies the signed folder's head first: its signature with the index keys only (the pinned product keys, or with --test-key the
 //   committed TEST index key), the parser and the trusted comment. Then it reads the one catalog file that head names (no other catalog
-//   file) and checks its size and SHA-256 against it, the catalog parser (no listing dropped), and each archive the catalog names.
-// - <out-dir> gets the same catalog and archives (written from the verified bytes, the archives copied and hashed again) and a new
+//   file) and checks its size and SHA-256 against it, the catalog parser (no listing dropped, no screenshots dropped: a catalog the app
+//   reads without some shots is built again from its source, never re-signed), each archive and each screenshot file the catalog names.
+// - <out-dir> gets the same catalog, archives and shots/ (written from the verified bytes, the archives copied and hashed again) and a new
 //   head: generated now, expires --lifetime-days later, the same catalog URL, size and SHA-256 and the same flags. Only the new
 //   head and its signature are uploaded.
 // - With --test-key, <out-dir> also gets TEST-KEY-ONLY.txt (TEST_KEY_MARKER, written first): its catalog and archives were checked
@@ -48,7 +53,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { CUSTOM_KEY_MARKER, ROOT, TEST_KEY_MARKER, catalogProblems, customKeys, hashFile, loadHost, loadHostMarket, prefixProblem, refuseSecretKeys, relToRoot,
-  shown, shq, writeCustomKeyMarker } from './release-lib.mjs';
+  shotHeaderProblem, shown, shq, writeCustomKeyMarker } from './release-lib.mjs';
 
 const USAGE = 'usage: node scripts/index-build.mjs <src.json> <out-dir> [--lifetime-days <1-90>] [--prefix <URL>] [--key <pub file>...]\n'
   + '       node scripts/index-build.mjs --resign <signed index folder> <out-dir> [--lifetime-days <1-90>] [--test-key | --key <pub file>...] [--prefix <URL>]\n'
@@ -108,6 +113,8 @@ if (custom) {
   console.log(`  The folder gets ${CUSTOM_KEY_MARKER}: release-sign.sh refuses to have its head signed.`);
 }
 const J = JSON.stringify;
+let marketModules = null;
+const M = () => (marketModules ??= loadHostMarket());
 const isObj = (v) => typeof v === 'object' && v !== null && !Array.isArray(v);
 /** JSON with sorted keys: the read-back compares content, not key order. */
 const C = (v) => J(v, (_k, x) => (isObj(x) ? Object.fromEntries(Object.keys(x).sort().map(k => [k, x[k]])) : x));
@@ -125,6 +132,31 @@ function readCapped(file, max, where) {
   try { return fs.readFileSync(file); } catch { return fail(`${where}: cannot be read`); }
 }
 
+/**
+ * One screenshot of a source version: the file read where it is (a regular file of 1..SHOT_MAX_BYTES bytes, named .png or .webp), its
+ * size, SHA-256, header type and width and height held to the declared values. Returns the catalog item and registers the file under
+ * its mirror name in `shots`. Fails with `where` in the message.
+ */
+async function shotItem(s, where, shots) {
+  if (!isObj(s) || typeof s.file !== 'string' || !s.file) fail(`${where}: "file" names no file`);
+  const file = path.resolve(path.dirname(input), s.file), shownFile = shown(file, path.dirname(input));
+  const ext = /\.(png|webp)$/.exec(s.file)?.[1];
+  if (ext === undefined) fail(`${where}: ${shownFile}: the file name ends in neither .png nor .webp (lower case)`);
+  let st;
+  try { st = fs.lstatSync(file); } catch { fail(`${where}: ${shownFile}: not found`); }
+  if (!st.isFile()) fail(`${where}: ${shownFile}: not a regular file (a link or a folder)`);
+  if (st.size < 1 || st.size > I.SHOT_MAX_BYTES) fail(`${where}: ${shownFile}: ${st.size} bytes is outside 1..${I.SHOT_MAX_BYTES}`);
+  const bytes = fs.readFileSync(file);
+  const actual = sha256(bytes);
+  if (bytes.length !== s.size) fail(`${where}: ${shownFile}: ${bytes.length} bytes, the source says ${J(s.size)}`);
+  if (actual !== s.sha256) fail(`${where}: ${shownFile}: its SHA-256 is ${actual}, the source says ${J(s.sha256)}`);
+  const why = shotHeaderProblem(M(), bytes, ext, s);
+  if (why !== null) fail(`${where}: ${shownFile}: ${why}`);
+  const name = `shots/${actual}.${ext}`;
+  if (!shots.has(name)) shots.set(name, { file, sha256: actual, size: bytes.length, where: shownFile });
+  return { url: `${P}${name}`, sha256: actual, size: bytes.length, width: s.width, height: s.height, caption: s.caption };
+}
+
 // A plan: what goes into <out-dir>. archives: published path (archives/<name>) -> {file, sha256, size, where}.
 /** From a source file: the catalog and a head built now. */
 async function planBuild() {
@@ -134,6 +166,7 @@ async function planBuild() {
   if (!isObj(src) || !Array.isArray(src.plugins) || !Array.isArray(src.revoked)) fail(`${shown(input)}: needs a "plugins" and a "revoked" list`);
   // The catalog from the source's known fields; each archive hashed where it is (the copies are hashed again when written).
   const archives = new Map();
+  const shots = new Map(); // shots/<sha256>.<ext> -> {file, sha256, size, where}, one copy however many versions name it
   const plugins = [];
   for (const [i, l] of src.plugins.entries()) {
     const id = nameOf(l, i);
@@ -152,7 +185,13 @@ async function planBuild() {
       const h = await hashOr(file, `${id} versions[${j}]: ${where}`);
       const name = `archives/${h.sha256}.zip`;
       if (!archives.has(name)) archives.set(name, { file, sha256: h.sha256, size: h.size, where });
+      const items = [];
+      if (Object.hasOwn(v, 'screenshots')) {
+        if (!Array.isArray(v.screenshots)) fail(`${id} versions[${j}]: "screenshots" is not a list`);
+        for (const [k, s] of v.screenshots.entries()) items.push(await shotItem(s, `${id} versions[${j}] screenshots[${k}]`, shots));
+      }
       versions.push({ ...pick(v, ['version', 'released', 'changes']), archive: { url: `${P}${name}`, sha256: h.sha256, size: h.size },
+        ...(Object.hasOwn(v, 'screenshots') ? { screenshots: items } : {}),
         ...(l.type === 'plugin' ? pick(v, ['engines', 'permissions']) : {}) });
     }
     plugins.push({ ...pick(l, ['id', 'type', 'name', 'author', 'firstParty', 'summary', 'description', 'categories', 'source']), versions });
@@ -173,6 +212,12 @@ async function planBuild() {
   try { parsedHead = I.parseIndexHead(headBytes, P); } catch (e) { fail(`the app would not accept this head (${e?.message ?? 'bad_index'})`); }
   try { parsed = I.parseCatalog(catBytes, parsedHead, { prefix: P }); } catch (e) { fail(`the app would not accept this catalog (${e?.message ?? 'bad_index'})`); }
   if (parsed.dropped !== 0 || parsed.plugins.length !== plugins.length) fail(`the app reads ${parsed.plugins.length} of ${plugins.length} listings`);
+  // The named refusal first (id, version, field); the count is the backstop for anything the per-version read misses.
+  for (const [i, l] of plugins.entries()) for (const v of l.versions) {
+    const why = I.shotsProblem(v, P);
+    if (why !== null) fail(`the app drops the screenshots of ${nameOf(l, i)} ${v.version} ${why}`);
+  }
+  if (parsed.shotsDropped !== 0) fail(`the app drops the screenshots of ${parsed.shotsDropped} version(s)`);
   for (const [i, l] of plugins.entries()) {
     const p = parsed.plugins[i], id = nameOf(l, i);
     if (J(p.categories) !== J(l.categories)) fail(`the listing ${id} has an unknown category (the app removes it): ${I.CATEGORIES.join(', ')}`);
@@ -183,7 +228,7 @@ async function planBuild() {
   }
   if (C(parsed.revoked) !== C(revoked)) fail('the app reads the revocations differently than they are written');
   if (C(parsedHead.flags) !== C(src.flags ?? {})) fail('the app reads the flags differently than they are written');
-  return { generated, expires, headBytes, catBytes, catName: `catalog/${catSha}.json`, archives, listings: plugins.length, revocations: revoked.length, from: null };
+  return { generated, expires, headBytes, catBytes, catName: `catalog/${catSha}.json`, archives, shots, listings: plugins.length, revocations: revoked.length, from: null };
 }
 
 /** From a signed folder: the catalog its verified head names, and a new head for that same catalog. */
@@ -210,7 +255,20 @@ async function planResign() {
   let cat;
   try { cat = I.parseCatalog(catBytes, old, { prefix: P }); } catch (e) { fail(`${catName}: the app refuses it (${e?.message ?? 'bad_index'})`); }
   if (cat.dropped > 0) fail(`${catName}: the app drops ${cat.dropped} of its listings: build the index again from its source`);
+  if (cat.shotsDropped > 0) fail(`${catName}: the app drops the screenshots of ${cat.shotsDropped} version(s): build the index again from its source (a new publish), not a resign`);
   const archives = new Map();
+  const shots = new Map();
+  for (const l of cat.plugins) for (const v of l.versions) for (const s of v.screenshots ?? []) {
+    const name = s.url.slice(P.length); // shots/<sha256>.<ext>, the name checked by the parser
+    if (shots.has(name)) continue;
+    const file = path.join(dir, ...name.split('/'));
+    let st;
+    try { st = fs.lstatSync(file); } catch { fail(`${name}: missing from ${shown(dir)}`); }
+    if (!st.isFile()) fail(`${name}: not a regular file (a link or a folder)`);
+    const h = await hashOr(file, name);
+    if (h.size !== s.size || h.sha256 !== s.sha256) fail(`${name}: its size or SHA-256 does not match the signed catalog`);
+    shots.set(name, { file, sha256: h.sha256, size: h.size, where: name });
+  }
   for (const l of cat.plugins) for (const v of l.versions) {
     const name = v.archive.url.slice(P.length); // archives/<name>, the name checked by the parser
     if (archives.has(name)) continue;
@@ -228,7 +286,7 @@ async function planResign() {
   const flags = Object.keys(old.flags).length > 0 ? { ...old.flags } : undefined;
   const headBytes = Buffer.from(J({ schema: 1, generated, expires, catalog: { ...old.catalog }, ...(flags ? { flags } : {}) }, null, 2) + '\n', 'utf8');
   try { I.parseCatalog(catBytes, I.parseIndexHead(headBytes, P), { prefix: P }); } catch (e) { fail(`the app would not accept the new head (${e?.message ?? 'bad_index'})`); }
-  return { generated, expires, headBytes, catBytes, catName, archives, listings: cat.plugins.length, revocations: cat.revoked.length, from: old.generated };
+  return { generated, expires, headBytes, catBytes, catName, archives, shots, listings: cat.plugins.length, revocations: cat.revoked.length, from: old.generated };
 }
 
 /** From an unsigned folder (--head-from): a head built now for the one catalog the folder holds. */
@@ -264,7 +322,7 @@ async function planHeadFrom() {
   try { cat = I.parseCatalog(catBytes, head, { prefix: P }); } catch (e) { fail(`${catName}: the app refuses the catalog (${e?.message ?? 'bad_index'})`); }
   const problems = catalogProblems(I, loadHostMarket(), catBytes, cat, P);
   if (problems.length > 0) fail(`${catName}: ${problems.join('; ')}`);
-  return { generated, expires, headBytes, catBytes, catName, archives: new Map(), listings: cat.plugins.length, revocations: cat.revoked.length, from: null };
+  return { generated, expires, headBytes, catBytes, catName, archives: new Map(), shots: new Map(), listings: cat.plugins.length, revocations: cat.revoked.length, from: null };
 }
 
 const plan = resign ? await planResign() : headFrom ? await planHeadFrom() : await planBuild();
@@ -304,6 +362,13 @@ if (headFrom) {
       const copy = await hashFile(dest); // the copy is what gets uploaded
       if (copy.sha256 !== a.sha256 || copy.size !== a.size) throw Object.assign(new Error('changed'), { changed: a.where });
     }
+    if (plan.shots.size > 0) fs.mkdirSync(path.join(out, 'shots'));
+    for (const [name, a] of plan.shots) {
+      const dest = path.join(out, ...name.split('/'));
+      fs.copyFileSync(a.file, dest, fs.constants.COPYFILE_EXCL);
+      const copy = await hashFile(dest);
+      if (copy.sha256 !== a.sha256 || copy.size !== a.size) throw Object.assign(new Error('changed'), { changed: a.where });
+    }
     fs.writeFileSync(path.join(out, ...plan.catName.split('/')), plan.catBytes, { flag: 'wx' });
     fs.writeFileSync(path.join(out, 'index.json'), plan.headBytes, { flag: 'wx' });
   } catch (e) {
@@ -321,6 +386,7 @@ else o(`BUILT index ${plan.generated} in ${shown(out)}`);
 o(`  index.json  generated ${plan.generated}, expires ${plan.expires} (${days} days)`);
 o(`  ${plan.catName}  ${plan.catBytes.length} bytes, ${plan.listings} listings, ${plan.revocations} revocations${plan.from ? ' (the same catalog)' : ''}`);
 for (const [name, a] of plan.archives) o(`  ${name}  ${a.size} bytes`);
+for (const [name, a] of plan.shots) o(`  ${name}  ${a.size} bytes`);
 o();
 o('Run the commands below from the repository root.');
 o();
@@ -356,13 +422,14 @@ if (plan.from) {
   o('The catalog and the archives it names are published already and do not change:');
 } else {
   o(`UPLOAD in this order (nothing here uploads; needs \`npx wrangler login\` and EVECYNO_INDEX_BUCKET set to ${bucket}):`);
-  if (headFrom) o('  (first the archives the catalog names, archives/<sha256>.zip, from where they are kept: this folder need not hold them)');
+  if (headFrom) o('  (first the archives the catalog names, archives/<sha256>.zip, and the shots/<sha256>.<ext> files it names, from where they are kept: this folder need not hold them)');
   for (const [name] of plan.archives) put(name, 'application/zip', IMMUTABLE);
+  for (const [name] of plan.shots) put(name, name.endsWith('.png') ? 'image/png' : 'image/webp', IMMUTABLE);
   put(plan.catName, 'application/json', IMMUTABLE);
 }
 put('index.json.minisig', 'text/plain', '--cache-control=no-cache');
 put('index.json', 'application/json', '--cache-control=no-cache');
-if (!plan.from) o('The archives and the catalog first (each named by its SHA-256, so never changed in place and named by nothing until the head names them), then the');
+if (!plan.from) o('The archives, the shots and the catalog first (each named by its SHA-256, so never changed in place and named by nothing until the head names them), then the');
 else o('The');
 o(`${plan.from ? 'signature, then index.json' : 'signature, then index.json last'}: run those two commands back to back. R2 replaces two files, not one, so for the seconds between them the published`);
 o('signature does not match the published head, in whichever order they go. An app that checks in that window gets verify_failed: it keeps the list and');

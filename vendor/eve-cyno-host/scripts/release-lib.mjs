@@ -47,6 +47,7 @@ export function loadHostMarket() {
       themePackage: require(path.join(dist, 'themes', 'package.js')),
       admit: require(path.join(dist, 'market', 'admit.js')),
       stagecheck: require(path.join(dist, 'market', 'stagecheck.js')),
+      shotimage: require(path.join(dist, 'market', 'shotimage.js')),
     };
   } catch {
     console.error('the host is not built: run `npm --prefix host run build` first');
@@ -56,7 +57,7 @@ export function loadHostMarket() {
 
 /**
  * GETs a published file (release-verify.mjs and index-verify.mjs with --live) and streams it to `onChunk`: never more than `max` bytes,
- * no redirect, ended after `timeoutMs`. Resolves {ok: true, size, cacheControl} or {ok: false, why}; never throws.
+ * no redirect, ended after `timeoutMs`. Resolves {ok: true, size, cacheControl, date, contentType} (each header '' when absent) or {ok: false, why}; never throws.
  */
 export async function fetchCapped(url, max, onChunk, timeoutMs, userAgent) {
   const ac = new AbortController();
@@ -75,7 +76,7 @@ export async function fetchCapped(url, max, onChunk, timeoutMs, userAgent) {
   } catch { if (!over) return { ok: false, why: 'the transfer broke off' }; }
   finally { if (over) ac.abort(); }
   if (over) return { ok: false, why: `more than ${max} bytes` };
-  return { ok: true, size: n, cacheControl: res.headers.get('cache-control') ?? '', date: res.headers.get('date') ?? '' };
+  return { ok: true, size: n, cacheControl: res.headers.get('cache-control') ?? '', date: res.headers.get('date') ?? '', contentType: res.headers.get('content-type') ?? '' };
 }
 /**
  * `p` relative to `root` with forward slashes, for a command printed to run from the repository root; null when it has none (on Windows
@@ -184,6 +185,14 @@ export function catalogProblems(I, M, catBytes, cat, prefix) {
     if (l.type !== 'plugin' && l.type !== 'theme') out.push(`the app ignores the listing ${idOf(l, i)} (its type is not plugin or theme)`);
     else if (I.listingProblem(l, prefix) === null && l.categories.some(c => !I.CATEGORIES.includes(c))) out.push(`the app removes a category it does not know from the listing ${idOf(l, i)}`);
   }
+  // Screenshots: the app drops the shots of one version for any malformed field (parseCatalog counts shotsDropped); publishing stays strict.
+  for (const [i, l] of raw.entries()) {
+    if (!isObj(l) || I.listingProblem(l, prefix) !== null || !Array.isArray(l.versions)) continue;
+    for (const v of l.versions) {
+      const why = I.shotsProblem(v, prefix);
+      if (why !== null) out.push(`the app drops the screenshots of ${idOf(l, i)} ${isObj(v) && typeof v.version === 'string' ? v.version : '?'} (${why})`);
+    }
+  }
   // The app's admission of a listing (the same function the app passes to parseCatalog as `admit`).
   for (const l of cat.plugins) {
     if (M.admit.listingAdmit(l)) continue;
@@ -234,6 +243,47 @@ async function verifyArchive(name, pairs, digest, contents, pass, bad) {
     else { bad(name, `${at}: ${problem}`); all = false; }
   }
   return all;
+}
+
+/**
+ * index-verify.mjs step 5, after verifyArchives: the screenshot files the kept `listings` name, grouped by URL (shots/<sha256>.<png|webp>),
+ * each digested once and checked against every (listing, version, shot) naming it, as verifyArchives does. With `contents` (--archives)
+ * the bytes of each shot whose size and SHA-256 matched are checked too (`contents(bytes, l, v, s, name)`: a problem or null).
+ */
+export async function verifyShots(listings, prefix, { digest, contents, pass, bad }) {
+  const groups = new Map(); // shot URL -> the (listing, version, shot) triples naming it, in catalog order
+  for (const l of listings) for (const v of l.versions) for (const s of v.screenshots ?? []) {
+    const g = groups.get(s.url);
+    if (g) g.push({ l, v, s }); else groups.set(s.url, [{ l, v, s }]);
+  }
+  for (const [url, triples] of groups) {
+    const name = url.slice(prefix.length);
+    const d = await digest(name, Math.max(...triples.map(t => t.s.size)));
+    if (d.why) { bad(name, d.why); continue; }
+    for (const { l, v, s } of triples) {
+      const at = `${l.id} ${v.version}`;
+      if (d.size !== s.size) { bad(name, `${at}: ${d.size} bytes; the signed catalog says ${s.size}`); continue; }
+      if (d.sha256 !== s.sha256) { bad(name, `${at}: its SHA-256 does not match the signed catalog`); continue; }
+      pass(`${name} (${at}, ${s.size} bytes)`);
+      if (!contents) continue;
+      const problem = contents(d.bytes, l, v, s, name);
+      if (problem === null) pass(`${name} contents: ${at} as listed`);
+      else bad(name, `${at}: ${problem}`);
+    }
+  }
+}
+
+/**
+ * The header check of a screenshot (index-build and index-verify --archives; sniffShot never sees a file name, so the comparison with
+ * the declared extension lives here): the bytes are a still PNG or WebP (sniffShot refuses animation), of the type the name says
+ * (`ext`: 'png' or 'webp') and the width and height the catalog declares. `M` is loadHostMarket(). A problem as text, or null.
+ */
+export function shotHeaderProblem(M, bytes, ext, declared) {
+  const sniffed = M.shotimage.sniffShot(bytes);
+  if (sniffed === null) return 'the bytes are not a still PNG or WebP image';
+  if (sniffed.type !== ext) return `its bytes are a ${sniffed.type}, the name says ${ext}`;
+  if (sniffed.width !== declared.width || sniffed.height !== declared.height) return `its bytes are ${sniffed.width}x${sniffed.height}; the catalog says ${declared.width}x${declared.height}`;
+  return null;
 }
 
 /** A path for messages: relative to the repository when inside it, else relative to `base` (a release folder), else its name. */

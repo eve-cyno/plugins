@@ -150,7 +150,7 @@ async function writeFileAtomicAsync(file, data) {
     catch { /* the rename happened; durability of the directory entry is best effort */ }
 }
 // Renames file to <file>.corrupt-<epochMs>, adding -1, -2... when that name exists (an earlier copy is never overwritten).
-// false when it could not be moved; the file is then left alone.
+// Returns the file name (no directory) it was kept as, or null when it could not be moved; the file is then left alone.
 function quarantine(file) {
     const stamp = `${file}.corrupt-${Date.now()}`;
     for (let i = 0; i < 1000; i++) {
@@ -159,15 +159,17 @@ function quarantine(file) {
             continue;
         try {
             fs.renameSync(file, target);
-            return true;
+            return path.basename(target);
         }
         catch (e) {
             warn('quarantine', e);
-            return false;
+            return null;
         }
     }
-    return false;
+    return null;
 }
+// The quarantined result, with the kept file name when the move worked (a file name only: never a path, which carries the user's home).
+const quarantined = (file) => { const kept = quarantine(file); return kept === null ? { status: 'quarantined' } : { status: 'quarantined', kept }; };
 // Never throws. Missing: no file. Quarantined: unparseable, wrong shape (`accept` said no) or unreadable and moved aside;
 // a copy stays for inspection. Busy (Windows only: EACCES/EBUSY/EPERM still after 10 tries, 25 ms apart): the file is left
 // exactly where it is, because a good file that is only locked for a moment must not be moved or overwritten.
@@ -194,8 +196,7 @@ function readJsonDetailed(file, accept, io) {
                 return { status: 'busy' };
             }
             warn('read', e);
-            quarantine(file);
-            return { status: 'quarantined' };
+            return quarantined(file);
         }
     }
     let v;
@@ -203,12 +204,9 @@ function readJsonDetailed(file, accept, io) {
         v = JSON.parse(text);
     }
     catch {
-        quarantine(file);
-        return { status: 'quarantined' };
+        return quarantined(file);
     }
-    if (accept && !accept(v)) {
-        quarantine(file);
-        return { status: 'quarantined' };
-    }
+    if (accept && !accept(v))
+        return quarantined(file);
     return { status: 'ok', value: v };
 }
