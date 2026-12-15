@@ -16,8 +16,9 @@ const UA = 'EVE-Cyno-plugins-verify';
 /**
  * Downloads the head, its signature, the catalog the head names and every archive and screenshot (SHOTS D3: shots/<sha256>.<png|webp>,
  * each once however many versions name it) the catalog names from `prefix` into the new folder `dir`, one request at a time through
- * `pace`. Resolves {ok: true, served, head, catalogName, archives, shots} (served: name to {cacheControl, contentType, date}) or {ok: false, why, unreadable, served} (unreadable: a read that says nothing about what is served, not
- * servedAnswer: another status such as 429 or 503, a network error, a time-out). Nothing is verified here: the head is parsed only to find the catalog's name.
+ * `pace`. Resolves {ok: true, served, head, catalogName, archives, shots} (served: name to {cacheControl, contentType, date}) or {ok:
+ * false, why, unreadable, served} (unreadable: a read that says nothing about what is served, not servedAnswer: another status such as
+ * 429 or 503, a network error, a time-out). Nothing is verified here: the head is parsed only to find the catalog's name.
  */
 export async function downloadServed({ prefix, dir, pace = pacer() }) {
   const served = {};

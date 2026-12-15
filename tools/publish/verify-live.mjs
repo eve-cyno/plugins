@@ -10,7 +10,8 @@
 // and its contents, each screenshot and its header), plus the checks only --live makes: the head and its signature served with
 // Cache-Control: no-cache, and the head's generated not ahead of the server's Date by more than 5 minutes. A catalog, archive or
 // screenshot served without an immutable Cache-Control is a NOTE, and so is a screenshot served with another Content-Type than the
-// image type its name says (image/png, image/webp). Exit 0 when everything passed, 1 when anything failed (a red verify is never re-run: docs/RUNBOOK.md), 2 usage.
+// image type its name says (image/png, image/webp). Exit 0 when everything passed, 1 when anything failed (a red verify is never
+// re-run: docs/RUNBOOK.md), 2 usage.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
