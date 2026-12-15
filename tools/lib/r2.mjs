@@ -19,11 +19,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { oneLine } from './github.mjs';
 
-/** Cache-Control of the content-addressed files (catalog/<sha256>.json, archives/<sha256>.zip) and of the head and its signature. */
+/** Cache-Control of the content-addressed files (catalog/<sha256>.json, archives/<sha256>.zip, shots/<sha256>.<png|webp>) and of the head and its signature. */
 export const IMMUTABLE = 'public, max-age=31536000, immutable';
 export const NO_CACHE = 'no-cache';
-/** Content-Type by file name (plan 6.4). */
-export const contentTypeOf = (key) => (key.endsWith('.zip') ? 'application/zip' : key.endsWith('.minisig') ? 'text/plain' : 'application/json');
+/** Content-Type by file name (plan 6.4; SHOTS: a screenshot is served as its image type). */
+export const contentTypeOf = (key) => (key.endsWith('.zip') ? 'application/zip' : key.endsWith('.minisig') ? 'text/plain'
+  : key.endsWith('.png') ? 'image/png' : key.endsWith('.webp') ? 'image/webp' : 'application/json');
 
 const NAMES = ['R2_ACCESS_KEY_ID', 'R2_SECRET_ACCESS_KEY', 'R2_ACCOUNT_ID', 'R2_BUCKET'];
 const MAX_OUTPUT = 1024 * 1024;

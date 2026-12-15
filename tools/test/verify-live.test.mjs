@@ -9,7 +9,7 @@ import { createRequire } from 'node:module';
 import { throwawaySigner } from '../lib/throwaway.mjs';
 import { pacer } from '../lib/indexbuild.mjs';
 import { downloadServed } from '../lib/liveread.mjs';
-import { ROOT, cacheArchive, cleanup, manifest, pluginEntry, pluginZip, run, sha, tempDir, themeEntry, themeZip, version, writeTree } from './trees.mjs';
+import { ROOT, cacheArchive, cleanup, manifest, pluginEntry, pluginZip, pngBytes, run, sha, shotItem, tempDir, themeEntry, themeZip, version, webpBytes, writeTree } from './trees.mjs';
 import { object, serveBucket, writeBucket } from './awsstub.mjs';
 
 const require = createRequire(import.meta.url);
@@ -21,12 +21,17 @@ const A100 = pluginZip(manifest({ version: '1.0.0' }));
 const A110 = pluginZip(manifest({ version: '1.1.0' }));
 const DUSK = themeZip();
 const TREE = { entries: [pluginEntry([version('1.1.0', A110), version('1.0.0', A100)]), themeEntry([version('2.0.0', DUSK, {}, 'theme')])] };
+// SHOTS: a WebP both versions show and a PNG of 1.1.0 only.
+const PNG = pngBytes(), WEBP = webpBytes();
+const TREE_S = { entries: [pluginEntry([version('1.1.0', A110, { screenshots: [shotItem('shots/board.webp', WEBP), shotItem('shots/grid.png', PNG)] }),
+  version('1.0.0', A100, { screenshots: [shotItem('shots/board.webp', WEBP)] })])] };
+const SHOT_PNG = `v1/shots/${sha(PNG)}.png`, SHOT_WEBP = `v1/shots/${sha(WEBP)}.webp`;
 let T, P, PT, PUB, server, current = null;
 const objs = {};
 
-async function published(name, prefix, keyPrefix, s) {
+async function published(name, prefix, keyPrefix, s, tree = TREE) {
   const dir = path.join(T, name);
-  const r = await run('tools/build-index.mjs', ['build', '--prefix', prefix, '--tree', writeTree(path.join(T, `tree-${name}`), TREE), '--out', dir, '--archive-cache', path.join(T, 'cache')]);
+  const r = await run('tools/build-index.mjs', ['build', '--prefix', prefix, '--tree', writeTree(path.join(T, `tree-${name}`), tree), '--out', dir, '--archive-cache', path.join(T, 'cache')]);
   assert.equal(r.code, 0, r.stdout + r.stderr);
   const head = fs.readFileSync(path.join(dir, 'index.json'));
   fs.writeFileSync(path.join(dir, 'index.json.minisig'), s.sign(head, I.indexComment(JSON.parse(head).generated)));
@@ -35,7 +40,7 @@ async function published(name, prefix, keyPrefix, s) {
     for (const e of fs.readdirSync(path.join(dir, rel), { withFileTypes: true })) {
       const f = rel ? `${rel}/${e.name}` : e.name;
       if (e.isDirectory()) walk(f);
-      else out[keyPrefix + f] = object(fs.readFileSync(path.join(dir, f)), 'application/octet-stream', f.startsWith('index.json') ? 'no-cache' : IMMUTABLE);
+      else out[keyPrefix + f] = object(fs.readFileSync(path.join(dir, f)), f.endsWith('.png') ? 'image/png' : f.endsWith('.webp') ? 'image/webp' : 'application/octet-stream', f.startsWith('index.json') ? 'no-cache' : IMMUTABLE);
     }
   };
   walk('');
@@ -52,6 +57,8 @@ const last = (r) => r.stdout.trim().split('\n').at(-1);
 before(async () => {
   T = tempDir('verify-live');
   for (const a of [A100, A110, DUSK]) cacheArchive(path.join(T, 'cache'), a);
+  fs.writeFileSync(path.join(T, 'cache', `${sha(PNG)}.png`), PNG);
+  fs.writeFileSync(path.join(T, 'cache', `${sha(WEBP)}.webp`), WEBP);
   server = await serveBucket(() => current);
   P = `http://127.0.0.1:${server.port}/v1/`;
   PT = `http://127.0.0.1:${server.port}/test/v1/`;
@@ -61,6 +68,7 @@ before(async () => {
   fs.writeFileSync(path.join(T, 'in', 'test.pub'), testSigner.pubText);
   await published('B', P, 'v1/', signer);
   await published('BT', PT, 'test/v1/', testSigner);
+  await published('S', P, 'v1/', signer, TREE_S);
 });
 after(() => { server?.close(); cleanup(); });
 
@@ -142,6 +150,41 @@ describe('verify-live', () => {
     assert.match(none.stdout, /test\.pub/);
     const usage = await verify(['--target', 'test', '--in', path.join(T, 'in'), '--prefix', PT, '--key', PUB]);
     assert.equal(usage.code, 2);
+  });
+
+  test('VL-shots: the shots are read back once each and verified; served immutable with their image type, no note', async () => {
+    serve(objs.S);
+    const at = server.requests.length;
+    const r = await verify(['--target', 'production', '--in', T, '--prefix', P, '--key', PUB]);
+    assert.equal(r.code, 0, r.stdout + r.stderr);
+    assert.match(last(r), /^LIVE VERIFIED /);
+    assert.match(r.stdout, /and 2 archives and 2 screenshots \(paced\)/);
+    const urls = server.requests.slice(at).map(x => x.url);
+    for (const k of [SHOT_PNG, SHOT_WEBP]) assert.equal(urls.filter(u => u === `/${k}`).length, 1, `${k} is read once`);
+    assert.doesNotMatch(r.stdout, /immutable Cache-Control|Content-Type/);
+  });
+
+  test('VL-shot-swapped: a shot with other bytes in the bucket fails verify', async () => {
+    const o = structuredClone(objs.S);
+    const b = Buffer.from(PNG); b[b.length - 1] ^= 0xff;
+    o[SHOT_PNG] = object(b, 'image/png', IMMUTABLE);
+    serve(o);
+    const r = await verify(['--target', 'production', '--in', T, '--prefix', P, '--key', PUB]);
+    assert.equal(r.code, 1, r.stdout + r.stderr);
+    assert.match(r.stdout, new RegExp(`^FAIL index-verify ${SHOT_PNG.slice(3).replace('.', '\\.')}: .*its SHA-256 does not match`, 'm'));
+    assert.match(last(r), /^LIVE NOT VERIFIED/);
+  });
+
+  test('VL-shot-notes: a shot served mutable, or with another Content-Type than its image type, is a note', async () => {
+    const o = structuredClone(objs.S);
+    o[SHOT_WEBP].cacheControl = 'public, max-age=60';
+    o[SHOT_PNG].contentType = 'application/octet-stream';
+    serve(o);
+    const r = await verify(['--target', 'production', '--in', T, '--prefix', P, '--key', PUB]);
+    assert.equal(r.code, 0, r.stdout + r.stderr);
+    assert.match(r.stdout, new RegExp(`^NOTE served without an immutable Cache-Control: ${SHOT_WEBP.slice(3).replace('.', '\\.')}$`, 'm'));
+    assert.match(r.stdout, new RegExp(`^NOTE served with another Content-Type than its image type: ${SHOT_PNG.slice(3).replace('.', '\\.')} \\(application/octet-stream, not image/png\\)$`, 'm'));
+    assert.match(last(r), /^LIVE VERIFIED /);
   });
 
   test('VL-paced: the live reads go through the pacer, never more than its limit in one window', async () => {

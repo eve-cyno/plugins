@@ -365,8 +365,7 @@ describe('E2E resign shots', () => {
     servedRoot = path.join(T, 'index');
   });
 
-  // Task 3.4 owns tools/publish/upload.mjs: its step 2 still counts archives only, so it refuses an archives.json that lists shots.
-  test('E2E-resign-shots-upload: upload.mjs --resign accepts the list stepResign writes', { todo: 'Task 3.4: upload.mjs step 2 counts shots' }, async () => {
+  test('E2E-resign-shots-upload: upload.mjs --resign accepts the list stepResign writes', async () => {
     const out = path.join(T, 'resigned-shots'), inDir = path.join(T, 'upload-in');
     fs.cpSync(out, inDir, { recursive: true });
     fs.copyFileSync(path.join(T, 'resign-shots.json'), path.join(inDir, 'archives.json'));

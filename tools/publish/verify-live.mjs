@@ -7,9 +7,10 @@
 // test-key artifact); target production reads /v1/ with the pinned index keys, and <folder> is not read.
 // What index-verify.mjs --live --archives checks, paced (tools/lib/liveread.mjs: at most 50 requests per 10 s): every file downloaded
 // once into a temp folder, then the vendored index-verify.mjs on that folder with --archives (signature, head, catalog, each archive
-// and its contents), plus the checks only --live makes: the head and its signature served with Cache-Control: no-cache, and the head's
-// generated not ahead of the server's Date by more than 5 minutes. A catalog or archive served without an immutable Cache-Control is
-// a NOTE. Exit 0 when everything passed, 1 when anything failed (a red verify is never re-run: docs/RUNBOOK.md), 2 usage.
+// and its contents, each screenshot and its header), plus the checks only --live makes: the head and its signature served with
+// Cache-Control: no-cache, and the head's generated not ahead of the server's Date by more than 5 minutes. A catalog, archive or
+// screenshot served without an immutable Cache-Control is a NOTE, and so is a screenshot served with another Content-Type than the
+// image type its name says (image/png, image/webp). Exit 0 when everything passed, 1 when anything failed (a red verify is never re-run: docs/RUNBOOK.md), 2 usage.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -49,7 +50,7 @@ const dir = path.join(work, 'live');
 const d = await downloadServed({ prefix: P, dir });
 // FAIL unreadable: the read says nothing about the index (tools/verify-run.mjs reports it as an ERROR); FAIL read: what is served is wrong.
 if (!d.ok) { R.fail(d.unreadable ? 'unreadable' : 'read', `the live index cannot be read back: ${d.why}`); end(1, 'LIVE NOT VERIFIED'); }
-R.note(`read ${P}: index.json, index.json.minisig, ${d.catalogName} and ${d.archives.length} archives (paced)`);
+R.note(`read ${P}: index.json, index.json.minisig, ${d.catalogName} and ${d.archives.length} archives and ${d.shots.length} screenshots (paced)`);
 for (const name of ['index.json', 'index.json.minisig']) {
   const cc = d.served[name].cacheControl;
   if (noCache(cc)) R.pass('cache', `${name} is served with Cache-Control: no-cache`);
@@ -59,8 +60,13 @@ const date = Date.parse(d.served['index.json'].date ?? '');
 if (!Number.isFinite(date)) R.fail('date', 'index.json is served without a Date header to check its generated against');
 else if (Date.parse(d.head.generated) > date + 300_000) R.fail('date', `generated ${d.head.generated} is ahead of the server's clock (Date: ${new Date(date).toISOString()})`);
 else R.pass('date', `generated ${d.head.generated}, not ahead of the server's clock`);
-const mutable = [d.catalogName, ...d.archives].filter(n => !/(?:^|[\s,])immutable(?:$|[\s,])/i.test(d.served[n].cacheControl));
-if (mutable.length > 0) R.note(`served without an immutable Cache-Control: ${mutable.slice(0, 5).join(', ')}${mutable.length > 5 ? ` and ${mutable.length - 5} more` : ''}`);
+const listed = (l) => `${l.slice(0, 5).join(', ')}${l.length > 5 ? ` and ${l.length - 5} more` : ''}`;
+const mutable = [d.catalogName, ...d.archives, ...d.shots].filter(n => !/(?:^|[\s,])immutable(?:$|[\s,])/i.test(d.served[n].cacheControl));
+if (mutable.length > 0) R.note(`served without an immutable Cache-Control: ${listed(mutable)}`);
+const imageType = (n) => (n.endsWith('.png') ? 'image/png' : 'image/webp');
+const mistyped = d.shots.filter(n => (d.served[n].contentType ?? '').split(';')[0].trim().toLowerCase() !== imageType(n))
+  .map(n => `${n} (${d.served[n].contentType || 'none'}, not ${imageType(n)})`);
+if (mistyped.length > 0) R.note(`served with another Content-Type than its image type: ${listed(mistyped)}`);
 
 const v = await runVendored('index-verify.mjs', [dir, '--archives', '--prefix', P, ...keyFiles.flatMap(k => ['--key', k])]);
 for (const l of v.stdout.split('\n')) {

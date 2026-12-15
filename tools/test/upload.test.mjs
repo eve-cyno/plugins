@@ -10,7 +10,7 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import { throwawaySigner } from '../lib/throwaway.mjs';
 import { LIFETIME_MS, refusalLines } from '../lib/indexbuild.mjs';
-import { ROOT, cacheArchive, cleanup, manifest, pluginEntry, pluginZip, run, sha, tempDir, themeEntry, themeZip, version, writeTree } from './trees.mjs';
+import { ROOT, cacheArchive, cleanup, manifest, pluginEntry, pluginZip, pngBytes, run, sha, shotItem, tempDir, themeEntry, themeZip, version, webpBytes, writeTree } from './trees.mjs';
 import { makeStubBin, md5Etag, object, pointStub, readAwsLog, readBucket, s3Calls, serveBucket, writeBucket } from './awsstub.mjs';
 import { stubEnv } from './ghstub.mjs';
 import { zip } from './zipwrite.mjs';
@@ -56,6 +56,11 @@ const A110 = pluginZip(manifest({ version: '1.1.0' }));
 const DUSK = themeZip();
 const TREE_A = { entries: [pluginEntry([version('1.0.0', A100)])] };
 const TREE_B = { entries: [pluginEntry([version('1.1.0', A110), version('1.0.0', A100)]), themeEntry([version('2.0.0', DUSK, {}, 'theme')])] };
+// SHOTS: a WebP both versions show (one file, one row: D3) and a PNG of 1.1.0 only.
+const PNG = pngBytes(), WEBP = webpBytes();
+const TREE_S = { entries: [pluginEntry([version('1.1.0', A110, { screenshots: [shotItem('shots/board.webp', WEBP), shotItem('shots/grid.png', PNG)] }),
+  version('1.0.0', A100, { screenshots: [shotItem('shots/board.webp', WEBP)] })])] };
+const SHOT_PNG = `v1/shots/${sha(PNG)}.png`, SHOT_WEBP = `v1/shots/${sha(WEBP)}.webp`;
 
 function signFolder(dir, s) {
   const head = fs.readFileSync(path.join(dir, 'index.json'));
@@ -78,8 +83,8 @@ function objectsOf(name, keyPrefix = 'v1/') {
       if (e.isDirectory()) { walk(r); continue; }
       if (e.name === 'CUSTOM-KEY-ONLY.txt') continue;
       const pair = r === 'index.json' || r === 'index.json.minisig';
-      out[keyPrefix + r] = object(fs.readFileSync(path.join(ix[name].dir, r)), r.endsWith('.zip') ? 'application/zip' : r.endsWith('.minisig') ? 'text/plain' : 'application/json',
-        pair ? 'no-cache' : IMMUTABLE);
+      const type = r.endsWith('.zip') ? 'application/zip' : r.endsWith('.minisig') ? 'text/plain' : r.endsWith('.png') ? 'image/png' : r.endsWith('.webp') ? 'image/webp' : 'application/json';
+      out[keyPrefix + r] = object(fs.readFileSync(path.join(ix[name].dir, r)), type, pair ? 'no-cache' : IMMUTABLE);
     }
   };
   walk('');
@@ -205,6 +210,8 @@ before(async () => {
   T = tempDir('upload-fixtures');
   CACHE = path.join(T, 'cache');
   for (const a of [A100, A110, DUSK]) cacheArchive(CACHE, a);
+  fs.writeFileSync(path.join(CACHE, `${sha(PNG)}.png`), PNG);
+  fs.writeFileSync(path.join(CACHE, `${sha(WEBP)}.webp`), WEBP);
   server = await serveBucket(() => current);
   P = `http://127.0.0.1:${server.port}/v1/`;
   PT = `http://127.0.0.1:${server.port}/test/v1/`;
@@ -218,6 +225,7 @@ before(async () => {
   await sleep(1100);
   await buildIndex('B', TREE_B, P, signer);
   await buildIndex('BT', TREE_B, PT, testSigner);
+  await buildIndex('S', TREE_S, P, signer);
   // A re-sign of the live A: the same catalog, a new head (build-index.mjs resign reads the bucket through the server).
   current = path.join(T, 'bucket-A.json');
   writeBucket(current, { objects: objectsOf('A') });
@@ -225,6 +233,14 @@ before(async () => {
   assert.equal(r.code, 0, r.stdout + r.stderr);
   signFolder(path.join(T, 'R'), signer);
   ix.R = { dir: path.join(T, 'R'), list: path.join(T, 'R.archives.json'), head: fs.readFileSync(path.join(T, 'R', 'index.json')), sig: fs.readFileSync(path.join(T, 'R', 'index.json.minisig')) };
+  // A re-sign of a live S: its archives.json lists the shots too (stepResign).
+  await sleep(1100);
+  current = path.join(T, 'bucket-S.json');
+  writeBucket(current, { objects: objectsOf('S') });
+  const rs = await run('tools/build-index.mjs', ['resign', '--out', path.join(T, 'RS'), '--archives-json', path.join(T, 'RS.archives.json'), '--tree', path.join(T, 'tree-S'), '--prefix', P, '--key', PUB]);
+  assert.equal(rs.code, 0, rs.stdout + rs.stderr);
+  signFolder(path.join(T, 'RS'), signer);
+  ix.RS = { dir: path.join(T, 'RS'), list: path.join(T, 'RS.archives.json'), head: fs.readFileSync(path.join(T, 'RS', 'index.json')), sig: fs.readFileSync(path.join(T, 'RS', 'index.json.minisig')) };
 });
 after(() => { server?.close(); for (const t of temps) fs.rmSync(t, { recursive: true, force: true }); cleanup(); });
 
@@ -293,6 +309,77 @@ describe('upload: order, headers and create-only files', () => {
     assert.equal(r.code, 1, r.out);
     assert.match(r.out, /swapped in R2/);
     assert.equal(r.puts.length, 0);
+  });
+});
+
+describe('upload: screenshots (SHOTS D3)', () => {
+  const rowsOf = (sc) => JSON.parse(fs.readFileSync(path.join(sc.inDir, 'archives.json'), 'utf8'));
+  const setRows = (sc, rows) => fs.writeFileSync(path.join(sc.inDir, 'archives.json'), JSON.stringify(rows));
+
+  test('PB-shots-mirror: each shot is put once, create-only and immutable, with its image type; a second run reads them as mirrored', async () => {
+    const sc = scenario({ input: 'S' });
+    assert.deepEqual(rowsOf(sc).map(x => x.name), [...[A100, A110].map(a => `archives/${sha(a)}.zip`).sort(), SHOT_PNG.slice(3), SHOT_WEBP.slice(3)].sort(),
+      'one row per archive and per shot; the WebP both versions show is one row');
+    const r = await upload(sc);
+    assert.equal(r.code, 0, r.out);
+    assert.match(r.last, /^PUBLISHED /);
+    const archives = [A100, A110].map(a => `v1/archives/${sha(a)}.zip`).sort();
+    assert.deepEqual(r.puts.map(p => p.key), [...archives, ...[SHOT_PNG, SHOT_WEBP].sort(), catKeyOf('S'), SIG, HEAD], 'archives and shots by name, the catalog, the pair');
+    for (const [key, type] of [[SHOT_PNG, 'image/png'], [SHOT_WEBP, 'image/webp']]) {
+      const p = r.puts.find(x => x.key === key);
+      assert.deepEqual([p.ifNoneMatch, p.ifMatch, p.cacheControl, p.contentType], ['*', undefined, IMMUTABLE, type], key);
+      assert.equal(r.bucket[key].contentType, type);
+    }
+    assert.deepEqual(bytesOf(r.bucket, SHOT_PNG), PNG);
+    assert.deepEqual(bytesOf(r.bucket, SHOT_WEBP), WEBP);
+    assert.match(r.out, /2 archives and 2 screenshots/);
+
+    const live = objectsOf('A');
+    for (const k of [SHOT_PNG, SHOT_WEBP]) live[k] = r.bucket[k];
+    const again = await upload(scenario({ input: 'S', live }));
+    assert.equal(again.code, 0, again.out);
+    for (const k of [SHOT_PNG, SHOT_WEBP]) {
+      assert.match(again.out, new RegExp(`${esc(k.slice(3))}: already mirrored`));
+      assert.equal(again.calls.filter(c => c.op === 'get-object' && c.key === k).length, 1, `${k} is read once, in step 5, not read back`);
+      assert.deepEqual(again.bucket[k], live[k], `${k} is left as it was`);
+    }
+  });
+
+  test('PB-shots-swapped: a shot the mirror holds with other bytes refuses the run before any write', async () => {
+    const live = objectsOf('A');
+    live[SHOT_WEBP] = object(webpBytes(1280, 800, 1), 'image/webp', IMMUTABLE);
+    const r = await upload(scenario({ input: 'S', live }));
+    assert.equal(r.code, 1, r.out);
+    assert.match(refusedLine(r), new RegExp(`${esc(SHOT_WEBP.slice(3))} .*swapped in R2`));
+    assert.equal(r.puts.length, 0);
+  });
+
+  test('PB-shots-list: archives.json lists exactly the shots the catalog names, each once, with its type, SHA-256 and size', async () => {
+    const cases = [
+      ['no shot rows', (rows) => rows.filter(x => !x.name.startsWith('shots/')), /must list the 2 archives and 2 screenshots the catalog names/],
+      ['another extension', (rows) => rows.map(x => (x.name === SHOT_PNG.slice(3) ? { ...x, name: x.name.replace(/\.png$/, '.webp') } : x)), /is not an archive or screenshot the catalog names/],
+      ['a shot the catalog does not name', (rows) => rows.map(x => (x.name === SHOT_PNG.slice(3) ? { ...x, name: `shots/${'0'.repeat(64)}.png`, sha256: '0'.repeat(64) } : x)), /is not an archive or screenshot the catalog names/],
+      ['another size', (rows) => rows.map(x => (x.name === SHOT_PNG.slice(3) ? { ...x, size: x.size + 1 } : x)), /is not an archive or screenshot the catalog names/],
+      ['a shot twice', (rows) => rows.map(x => (x.name === SHOT_PNG.slice(3) ? rows.find(y => y.name === SHOT_WEBP.slice(3)) : x)), /names a file twice/],
+      ['a shot under archives/', (rows) => rows.map(x => (x.name === SHOT_PNG.slice(3) ? { ...x, name: `archives/${x.sha256}.zip` } : x)), /is not an archive or screenshot the catalog names/],
+    ];
+    for (const [what, edit, want] of cases) {
+      const sc = scenario({ input: 'S' });
+      setRows(sc, edit(rowsOf(sc)));
+      const r = await upload(sc);
+      assert.equal(r.code, 1, `${what}: ${r.out}`);
+      assert.match(refusedLine(r), want, what);
+      assert.equal(r.puts.length, 0, what);
+    }
+  });
+
+  test('PB-shots-resign: a re-sign whose list names shots reads them from the mirror and writes only the pair', async () => {
+    const r = await upload(scenario({ input: 'RS', live: objectsOf('S') }), 'resign', ['--tree', path.join(T, 'tree-S')]);
+    assert.equal(r.code, 0, r.out);
+    assert.match(r.last, /^PUBLISHED /);
+    const S = objectsOf('S');
+    assert.deepEqual(r.puts.map(p => [p.key, p.ifMatch]), [[SIG, S[SIG].etag], [HEAD, S[HEAD].etag]]);
+    for (const k of [SHOT_PNG, SHOT_WEBP]) assert.ok(r.calls.some(c => c.op === 'get-object' && c.key === k), `${k} is read from the mirror`);
   });
 });
 
