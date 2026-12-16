@@ -35,6 +35,7 @@ var __importStar = (this && this.__importStar) || (function () {
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.PluginRegistry = exports.isSourceHold = exports.contentType = exports.startFailure = void 0;
 exports.inspectPluginDir = inspectPluginDir;
+exports.scanMainMissing = scanMainMissing;
 exports.sameDirAsScanned = sameDirAsScanned;
 exports.isInstalledRoot = isInstalledRoot;
 exports.scanPlugins = scanPlugins;
@@ -54,6 +55,7 @@ const grants_1 = require("./grants");
 const pregrant_1 = require("./pregrant");
 const manifest_1 = require("./manifest");
 const zipread_1 = require("./market/zipread");
+const hostguard_1 = require("./hostguard");
 const firstpartyallow_1 = require("./firstpartyallow");
 const refuse = (dir, code = 'bad_manifest') => ({ refused: { dir, code } });
 /** The log line of a failed start: a code-less error (not a manifest problem) names its class and a short message with no path in it. */
@@ -73,7 +75,8 @@ const codeOf = (e) => (typeof e?.code === 'string' ? e.code : 'bad_manifest');
  *  - the directory name must be a valid plugin id and equal the manifest id; `folder` (D20, a folder the user picked, HT-M4) skips that:
  *    the folder name is free and the manifest id must be a valid plugin id that is not a device name instead;
  *  - the directory must not be a link (a link could lead anywhere); its manifest is read by readManifestFile (bounded, no links);
- *  - `main` is resolved with realpath and must be a regular file inside the real plugin directory.
+ *  - `main` is resolved with realpath and must be a regular file inside the real plugin directory. A `main` that is simply not there (no link on
+ *    the way) is refused with `missing` set (the host guard, HG1 T6); the code stays `bad_manifest`.
  */
 function inspectPluginDir(root, name, strict = false, folder = false) {
     const dir = path.join(root, name);
@@ -103,8 +106,24 @@ function inspectPluginDir(root, name, strict = false, folder = false) {
     try {
         real = fs.realpathSync(dir);
         native = fs.realpathSync.native(dir);
+    }
+    catch {
+        return refuse(dir);
+    }
+    try {
         const file = path.join(real, manifest.main);
-        const main = fs.realpathSync(file);
+        let main;
+        try {
+            main = fs.realpathSync(file);
+        }
+        catch (e) {
+            // The host guard (HG1 T6): `main` is not there. Only a real absence counts: isMissing lstats every component below the root, so a link on
+            // the way (a dangling one, one that leaves the root) stays a plain refusal.
+            if (scanMainMissing(real, manifest.main, e?.code)) {
+                return { refused: { dir, code: 'bad_manifest', missing: { id: manifest.id, name: manifest.name, file: manifest.main, strict } } };
+            }
+            return refuse(dir);
+        }
         const ml = fs.lstatSync(file); // main itself is never a link, not even one that stays inside the directory
         if (!main.startsWith(real + path.sep) || !ml.isFile() || (strict && ml.nlink > 1))
             return refuse(dir);
@@ -113,6 +132,25 @@ function inspectPluginDir(root, name, strict = false, folder = false) {
         return refuse(dir);
     }
     return { dir, manifest, real, native, dev: st.dev, ino: st.ino, strict, ...(folder ? { folder: true } : {}) };
+}
+/**
+ * The host guard (HG1 T6): whether a `main` whose realpath failed with `code` is a scan miss. Only ENOENT/ENOTDIR, and only a real absence
+ * (isMissing lstats every component below the root, so a link on the way stays a plain refusal). T6-L1: the plugin folder must still be a
+ * directory. One that vanished since realpath(dir) is an uninstall or update race, a plain refusal; isMissing itself keeps answering
+ * "missing" for a missing root, which the running-plugin handler needs (an antivirus can remove a whole folder).
+ */
+function scanMainMissing(real, rel, code, fsl = fs) {
+    if (code !== 'ENOENT' && code !== 'ENOTDIR')
+        return false;
+    try {
+        const st = fsl.lstatSync(real);
+        if (st.isSymbolicLink() || !st.isDirectory())
+            return false;
+    }
+    catch {
+        return false;
+    }
+    return (0, hostguard_1.isMissing)(real, rel, fsl);
 }
 /** True while `f.dir` is still the directory the scan saw: not a link, same device and inode. */
 function sameDirAsScanned(f) {
@@ -334,8 +372,20 @@ class PluginRegistry {
             else
                 scan.refused.push({ dir: f.dir, code });
         }
-        for (const r of scan.refused)
+        const loaded = new Set(ok.map(f => f.manifest.id));
+        for (const r of scan.refused) {
             console.error('PLUGIN_NOT_LOADED', JSON.stringify(path.basename(r.dir)), r.code);
+            const m = r.missing;
+            if (m === undefined)
+                continue;
+            // The host guard: a plugin whose main page is not on disk. No miss for an id of the installed root with an unfinished uninstall (register
+            // hides it), nor for an id whose copy in another root loaded in this scan (that copy is the one that runs).
+            try {
+                if (!loaded.has(m.id) && !(m.strict && this.deps.skip?.(m.id)))
+                    this.deps.onMissingMain?.({ ...m });
+            }
+            catch { /* a listener must not stop the scan */ }
+        }
         if (!this.scanned) {
             this.scanned = true;
             try {
@@ -1289,7 +1339,7 @@ class PluginRegistry {
             throw (0, errors_1.coded)('unavailable', 'plugin could not be started');
         }
         try {
-            await this.deps.runtime.start({ id: e.id, dir: e.dir, real: e.found.real, native: e.found.native, dev: e.found.dev, ino: e.found.ino, strict: e.found.strict, manifest: e.manifest, granted }, { egress: { mode: eg.mode, proxyPort }, isCurrent: cur });
+            await this.deps.runtime.start({ id: e.id, dir: e.dir, real: e.found.real, native: e.found.native, dev: e.found.dev, ino: e.found.ino, strict: e.found.strict, ...(e.found.folder ? { folder: true } : {}), manifest: e.manifest, granted }, { egress: { mode: eg.mode, proxyPort }, isCurrent: cur });
         }
         catch (err) {
             this.stopPage(e.id);

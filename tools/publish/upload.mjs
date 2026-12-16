@@ -5,7 +5,7 @@
 //   node tools/publish/upload.mjs --target production|test --repair true|false --in <folder> [--summary <file>]   (publish.yml)
 //   node tools/publish/upload.mjs --resign --in <folder> [--summary <file>]                                        (resign.yml)
 // For tests only: --prefix <URL> (a local server), --key <pub>... (target production: instead of the pinned index keys),
-// --archive-cache <dir> (archives by SHA-256, read before an author's URL), --tree <dir> (resign only: main's tree instead of this
+// --archive-cache <dir> (archives and screenshots by SHA-256, read before an author's URL), --tree <dir> (resign only: main's tree instead of this
 // repository's checkout). In GitHub Actions (GITHUB_ACTIONS=true) each of them is a usage error.
 //
 // <folder> holds the run's artifacts: index.json, index.json.minisig, catalog/<sha256>.json, archives.json and, for target test, the
@@ -14,7 +14,8 @@
 //     production only.
 //  2. The inputs: the head's SHA-256 is HEAD_SHA256 (the one the build job showed), the head is at most 7 days old, at most 5 minutes
 //     ahead and lives 60 days; the signature verifies it (the pinned index keys; target test: test.pub only); the catalog and the
-//     archive list are exactly the ones it names.
+//     file list are exactly the ones it names: archives.json lists each archive (archives/<sha256>.zip) and each screenshot
+//     (shots/<sha256>.<png|webp>, SHOTS D3) the catalog names once, with its SHA-256 and size, and nothing else.
 //  3. The runner image: aws-cli version 2 whose s3api put-object takes --if-match and --if-none-match. Then the mirror's values.
 //  4. The live pair (head and signature, at most 16,384 bytes each, with their ETags), read before any write and kept. Production and
 //     resign: it must verify with the pinned keys, the live index must verify as the build job's base step reads it (liveVerifies in
@@ -36,11 +37,12 @@
 //     runs' artifacts (tools/lib/repairbase.mjs, GH_TOKEN with actions: read; a missing artifact or no verified candidate stops the
 //     run), the new head must be newer than the floor and its catalog not older than the base's, and every revocation of the union
 //     that the new catalog drops is a WARN note (the build job's compare required its lift line). R1 never restores in a repair.
-//  5. Each archive from the mirror when it is there (its SHA-256 checked: other bytes under its name stop the run), else the cache,
-//     else its author's URL (C4, C5). The vendored index-verify.mjs checks the whole folder with --archives and, for production and
+//  5. Each archive and screenshot from the mirror when it is there (its SHA-256 checked: other bytes under its name stop the run), else
+//     the cache, else its author's URL (C4, C5), within the cap of its kind. The vendored index-verify.mjs checks the whole folder with --archives and, for production and
 //     resign but not a repair, with --live (rollback and lifts against what is served: three reads).
-//  6. publish only: the archives, then the catalog, create-only (If-None-Match: *; a 412 is "already mirrored", the mirror's copy
-//     read back when it was not read in step 5); Cache-Control immutable.
+//  6. publish only: the archives and screenshots (by name), then the catalog, create-only (If-None-Match: *; a 412 is "already
+//     mirrored", the mirror's copy read back when it was not read in step 5); Cache-Control immutable; Content-Type by name
+//     (tools/lib/r2.mjs contentTypeOf: a screenshot as image/png or image/webp).
 //  7. The signature with If-Match on the live signature's ETag (If-None-Match: * when there is none), then the head with If-Match on
 //     the live head's ETag (If-None-Match: * on a first publish); Cache-Control no-cache. Recovery R1 (plan 4.2): a write that fails
 //     after its one retry, or answers 412, is followed by a re-read of that object before anything else; a head that did not land
@@ -57,7 +59,7 @@ import { createRequire } from 'node:module';
 import { createReport } from '../lib/summary.mjs';
 import { printableLine } from '../lib/github.mjs';
 import {
-  PREFIXES, ROOT, headBoundsProblem, indexKeys, liveVerifies, notBroken, obtainArchive, prefixProblem, readLive, refusalLines, revKey, runVendored,
+  PREFIXES, ROOT, headBoundsProblem, indexKeys, liveVerifies, notBroken, obtainFile, prefixProblem, readLive, refusalLines, revKey, runVendored,
   sha256, treeDiff,
 } from '../lib/indexbuild.mjs';
 import { IMMUTABLE, NO_CACHE, r2Client, takeCredentials } from '../lib/r2.mjs';
@@ -164,21 +166,29 @@ const catBytes = input(catalogName, head.catalog.size);
 if (!I.catalogMatches(catBytes, head)) refuse(`${catalogName}: its size or SHA-256 is not the one the head names`);
 let cat;
 try { cat = I.parseCatalog(catBytes, head, { prefix: P }); } catch (e) { refuse(`${catalogName}: the app refuses it (${e?.message ?? 'bad_index'})`); }
+// The files the catalog names, by name: each archive and (SHOTS D3) each screenshot, one name however many versions name it.
 const named = new Map();
-for (const l of cat.plugins) for (const v of l.versions) named.set(v.archive.url.slice(P.length), { sha256: v.archive.sha256, size: v.archive.size });
+for (const l of cat.plugins) for (const v of l.versions) {
+  named.set(v.archive.url.slice(P.length), { sha256: v.archive.sha256, size: v.archive.size });
+  for (const s of v.screenshots ?? []) named.set(s.url.slice(P.length), { sha256: s.sha256, size: s.size });
+}
+const isShot = (name) => name.startsWith('shots/');
+const shotCount = [...named.keys()].filter(isShot).length, archiveCount = named.size - shotCount;
+const filesText = `${archiveCount} archives and ${shotCount} screenshots`;
 let list;
 try { list = JSON.parse(input('archives.json', I.MAX_CATALOG_BYTES).toString('utf8')); } catch { refuse('archives.json is not JSON'); }
 const SHA_RE = /^[0-9a-f]{64}$/;
-if (!Array.isArray(list) || list.length !== named.size) refuse(`archives.json must list the ${named.size} archives the catalog names`);
+if (!Array.isArray(list) || list.length !== named.size) refuse(`archives.json must list the ${filesText} the catalog names`);
 for (const x of list) {
   const n = x && typeof x.name === 'string' ? named.get(x.name) : undefined;
-  if (!n || x.sha256 !== n.sha256 || x.size !== n.size || !SHA_RE.test(x.sha256) || x.name !== `archives/${x.sha256}.zip` || typeof x.url !== 'string') {
-    refuse(`archives.json: ${JSON.stringify(x?.name ?? x)} is not an archive the catalog names, with its SHA-256 and size`);
+  const nameOk = n && (x.name === `archives/${x.sha256}.zip` || x.name === `shots/${x.sha256}.png` || x.name === `shots/${x.sha256}.webp`);
+  if (!n || !nameOk || x.sha256 !== n.sha256 || x.size !== n.size || !SHA_RE.test(x.sha256) || typeof x.url !== 'string') {
+    refuse(`archives.json: ${JSON.stringify(x?.name ?? x)} is not an archive or screenshot the catalog names, with its SHA-256 and size`);
   }
 }
 list.sort((x, y) => (x.name < y.name ? -1 : 1));
-if (new Set(list.map(x => x.name)).size !== list.length) refuse('archives.json names an archive twice');
-R.pass('input', `head sha256 ${want}, generated ${head.generated}, expires ${head.expires}; the signature verifies with ${keyText}; ${catalogName}; ${list.length} archives`);
+if (new Set(list.map(x => x.name)).size !== list.length) refuse('archives.json names a file twice');
+R.pass('input', `head sha256 ${want}, generated ${head.generated}, expires ${head.expires}; the signature verifies with ${keyText}; ${catalogName}; ${filesText}`);
 
 // ---- 3: the runner image and the mirror's values -----------------------------------------------------------------------------------------
 if (taken.why) refuse(taken.why);
@@ -294,10 +304,11 @@ if (target === 'test') {
   R.pass('live', `the live index verifies (generated ${live.generated}; ${liveIndex.catalogName}); the new head replaces the pair on its ETags`);
 }
 
-// ---- 5: the archives and the whole folder ------------------------------------------------------------------------------------------------
+// ---- 5: the archives, the screenshots and the whole folder ------------------------------------------------------------------------------------------------
 const stage = path.join(work, 'index');
 fs.mkdirSync(path.join(stage, 'catalog'), { recursive: true });
 fs.mkdirSync(path.join(stage, 'archives'));
+fs.mkdirSync(path.join(stage, 'shots'));
 const staged = (name) => path.join(stage, ...name.split('/'));
 fs.writeFileSync(staged('index.json'), headBytes);
 fs.writeFileSync(staged('index.json.minisig'), sigBytes);
@@ -314,12 +325,13 @@ for (const x of list) {
     readInMirror.add(x.name);
     continue;
   }
-  const got = await obtainArchive({ url: x.url, sha256: x.sha256 }, { cache });
+  const ext = x.name.slice(x.name.lastIndexOf('.') + 1);
+  const got = await obtainFile({ url: x.url, sha256: x.sha256, size: x.size, ext, mirrorName: x.name }, { cache, maxBytes: isShot(x.name) ? I.SHOT_MAX_BYTES : I.MAX_ARCHIVE_BYTES });
   if (!got.ok) refuse(`${x.name}: not in the mirror, and ${got.why} (C4)`);
   if (got.bytes.length !== x.size || sha256(got.bytes) !== x.sha256) refuse(`${x.name}: the copy from ${x.url} is not the size and SHA-256 the catalog names (C5)`);
   fs.writeFileSync(staged(x.name), got.bytes);
 }
-R.note(`${readInMirror.size} of ${list.length} archives read from the mirror, the others from the cache or their author's URL`);
+R.note(`${readInMirror.size} of ${list.length} files (${filesText}) read from the mirror, the others from the cache or their author's URL`);
 // Repair: no --live, which would compare with the live index that does not verify (the floor and the union were checked in step 4).
 const againstLive = target === 'production' && !repair;
 const verifyArgs = [stage, '--archives', '--prefix', P, ...keyFiles.flatMap(k => ['--key', k]), ...(againstLive ? ['--live'] : [])];

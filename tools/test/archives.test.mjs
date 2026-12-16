@@ -14,6 +14,7 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { FLAG_ENCRYPTED, S_IFLNK, zerosAtExactRatio, zerosAtMostRatio, zip, zip64Extra } from './zipwrite.mjs';
 import * as A from '../lib/archives.mjs';
+import { fetchFile, obtainArchive, obtainFile } from '../lib/indexbuild.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const require = createRequire(import.meta.url);
@@ -393,6 +394,7 @@ describe('C4 download', () => {
     const r = await A.downloadArchive('https://pub.test/a.zip', local({ idleMs: 3000 }));
     assert.equal(r.ok, false);
     assert.equal(r.error, 'too_large');
+    assert.equal(r.why, `larger than ${I.MAX_ARCHIVE_BYTES} bytes`);
   });
 
   const chunked = (total) => (_req, res) => {
@@ -415,6 +417,7 @@ describe('C4 download', () => {
     const over = await A.downloadArchive('https://pub.test/over.zip', local());
     assert.equal(over.ok, false);
     assert.equal(over.error, 'too_large');
+    assert.equal(over.why, `larger than ${I.MAX_ARCHIVE_BYTES} bytes`);
     routes.set('pub.test/exact.zip', chunked(MAX));
     const exact = await A.downloadArchive('https://pub.test/exact.zip', local());
     assert.equal(exact.ok, true, exact.why);
@@ -426,6 +429,58 @@ describe('C4 download', () => {
     assert.equal((await A.downloadArchive('https://pub.test/a.zip', local({ maxBytes: 1000 }))).ok, true);
     const r = await A.downloadArchive('https://pub.test/a.zip', local({ maxBytes: 999 }));
     assert.equal(r.error, 'too_large');
+    assert.equal(r.why, 'larger than 999 bytes');
+  });
+
+  test('AR-size-cap-lowered-stream: an undeclared body over a lower cap is cut off at that cap and named by it', async () => {
+    routes.set('pub.test/over.zip', chunked(1000));
+    const over = await A.downloadArchive('https://pub.test/over.zip', local({ maxBytes: 999 }));
+    assert.equal(over.ok, false);
+    assert.equal(over.error, 'too_large');
+    assert.equal(over.why, 'larger than 999 bytes');
+    routes.set('pub.test/exact.zip', chunked(999));
+    const exact = await A.downloadArchive('https://pub.test/exact.zip', local({ maxBytes: 999 }));
+    assert.equal(exact.ok, true, exact.why);
+    assert.equal(exact.size, 999);
+  });
+
+  test('AR-size-cap-shot: the shot cap, passed by obtainFile, stops a download one byte over SHOT_MAX_BYTES', async () => {
+    const SHOT = I.SHOT_MAX_BYTES;
+    serve('pub.test/ok.png', Buffer.alloc(SHOT, 1));
+    serve('pub.test/big.png', Buffer.alloc(SHOT + 1, 1));
+    const dl = (u, o) => A.downloadArchive(u, local(o));
+    const cache = fs.mkdtempSync(path.join(os.tmpdir(), 'evecyno-shotcap-'));
+    try {
+      const ok = await obtainFile({ url: 'https://pub.test/ok.png', sha256: sha(Buffer.alloc(SHOT, 1)), size: SHOT, ext: 'png', mirrorName: 'x' }, { cache, maxBytes: SHOT, download: dl });
+      assert.equal(ok.ok, true, ok.why);
+      const big = await obtainFile({ url: 'https://pub.test/big.png', sha256: sha(Buffer.alloc(SHOT + 1, 1)), size: SHOT + 1, ext: 'png', mirrorName: 'x' }, { cache, maxBytes: SHOT, download: dl });
+      assert.equal(big.ok, false);
+      assert.equal(big.error, 'too_large');
+      assert.equal(big.why, `larger than ${I.SHOT_MAX_BYTES} bytes`);
+    } finally { fs.rmSync(cache, { recursive: true, force: true }); }
+  });
+
+  test('AR-obtain-archive-wrapper: obtainArchive still keeps <sha>.zip and reads it back', async () => {
+    const body = pluginZip();
+    const cache = fs.mkdtempSync(path.join(os.tmpdir(), 'evecyno-wrap-'));
+    try {
+      const v = { url: 'https://pub.test/a.zip', sha256: sha(body), size: body.length };
+      const first = await obtainArchive(v, { cache, download: async () => ({ ok: true, bytes: body, sha256: sha(body) }) });
+      assert.equal(first.ok, true);
+      assert.equal(path.basename(first.file), `${sha(body)}.zip`);
+      const second = await obtainArchive(v, { cache, download: async () => assert.fail('cached') });
+      assert.deepEqual(second.bytes, body);
+    } finally { fs.rmSync(cache, { recursive: true, force: true }); }
+  });
+
+  test('AR-fetch-file-caps: fetchFile refuses a declared size over the cap of its kind before any request', async () => {
+    const f = path.join(os.tmpdir(), 'evecyno-never-written');
+    const pace = async () => assert.fail('no request');
+    const shot = await fetchFile('http://127.0.0.1:9/v1/', `shots/${'a'.repeat(64)}.png`, I.SHOT_MAX_BYTES + 1, 'a'.repeat(64), f, pace);
+    assert.match(shot, /over 1048576 bytes/);
+    const arch = await fetchFile('http://127.0.0.1:9/v1/', `archives/${'a'.repeat(64)}.zip`, MAX + 1, 'a'.repeat(64), f, pace);
+    assert.match(arch, /over 33554432 bytes/);
+    assert.ok(!fs.existsSync(f));
   });
 
   test('AR-truncated: a body that ends before its declared length is refused', async () => {

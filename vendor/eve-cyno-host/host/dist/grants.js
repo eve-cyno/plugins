@@ -34,6 +34,7 @@ const reset_1 = require("./reset");
 const windowsview_1 = require("./windowsview");
 const errors_1 = require("./errors");
 const optional_1 = require("./optional");
+const firstpartyallow_1 = require("./firstpartyallow");
 const RANK = { none: 0, selected: 1, all: 2 };
 const FLAG_KEYS = ['overlays', 'hotkeys', 'windowThumbnails', 'windows', 'notifications', 'ai', 'account', 'files', 'fit'];
 // Flags added after a record could already be on disk (API 1.1.0: `files`; API 1.7.0: `windows`; API 1.14.0: `fit`): a record without the key was written before it and granted none.
@@ -679,8 +680,13 @@ async function ensureGrantNow(store, prompter, m, providers, hooks, o) {
     const prevProvides = rec ? rec.provides ?? false : false;
     const now = () => new Date().toISOString();
     const flags = (narrow) => ({ provides, background: bgKept, ...(narrow ? { narrowed: true } : {}), ...(revoked.length > 0 ? { revoked: [...revoked] } : {}) });
-    // The picks stay as long as the grant holds `chatlogs`. A fresh install has no record to take them from.
-    const picks = (g) => rec?.chatChannels !== undefined && g.logs.includes('chatlogs') ? { chatChannels: [...rec.chatChannels] } : {};
+    // The picks stay as long as the grant holds `chatlogs`. For an id on FIRST_PARTY_ALLOWLIST they also stay while the manifest declares `chatlogs` and the grant
+    // lacks it: one start where the first-party verdict fails (installed.json busy, a folder that differs) asks nothing and drops `chatlogs`, and the picks must
+    // come back with the next Allow. Any other plugin whose request loses `chatlogs` (HT-M1: it gained a way out) loses its picks. getChatChannels reads them only
+    // while the grant holds `chatlogs`; revoking `chatlogs` deletes them (revokeNow). A fresh install has no record to take them from.
+    const firstPartyId = firstpartyallow_1.FIRST_PARTY_ALLOWLIST.has(m.id);
+    const declaresChat = firstPartyId && (m.permissions.logs ?? []).includes('chatlogs');
+    const picks = (g) => rec?.chatChannels !== undefined && (g.logs.includes('chatlogs') || declaresChat) ? { chatChannels: [...rec.chatChannels] } : {};
     // Optional permissions (section 3.3): what the record keeps declined, the earlier items and `more`, cut to the manifest's optional items, minus what `g` holds.
     const declinedFor = (g, more) => {
         const s = (0, optional_1.minusSet)((0, optional_1.intersectSet)((0, optional_1.unionSet)(declined, more), optional), itemsIn(g, optional));
@@ -791,10 +797,13 @@ async function ensureGrantNow(store, prompter, m, providers, hooks, o) {
                 revoked: ordered([...revoked, ...denyRevokes]), ...picks(granted), ...declinedFor(granted, optDelta),
             });
         }
+        // A Deny keeps the old grant, so its picks are judged on the kept record, not on the denied manifest (whose declaration may differ): kept while the kept grant
+        // holds `chatlogs`, or for a first-party id (a Deny of the chat-logs question after a start without the verdict keeps them, unread, as that start did).
+        const keptPicks = rec?.chatChannels !== undefined && (rec.granted.logs.includes('chatlogs') || firstPartyId) ? { chatChannels: [...rec.chatChannels] } : {};
         store.set({
             pluginId: m.id, version: rec?.version ?? m.version, granted: rec?.granted ?? (0, exports.emptyGranted)(), deniedVersion: m.version, decidedAt: now(),
             provides: prevProvides, background: prevBackground, ...(rec?.narrowed ? { narrowed: true } : {}), // what the kept grant had, not what the denied manifest has
-            ...(revoked.length > 0 ? { revoked: [...revoked] } : {}), ...picks(rec?.granted ?? (0, exports.emptyGranted)()), ...(rec?.declined !== undefined ? { declined: rec.declined } : {}), // `declined` as it was
+            ...(revoked.length > 0 ? { revoked: [...revoked] } : {}), ...keptPicks, ...(rec?.declined !== undefined ? { declined: rec.declined } : {}), // `declined` as it was
         });
         return null;
     };

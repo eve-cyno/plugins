@@ -28,6 +28,9 @@
 //     cap, parsed, its id, version, name, author, engines and permissions equal to the listing's (both normalised: listingDifference), and
 //     the loader's checks of the folder (inspectPluginDir: `main` a regular file inside it, no link, no hard link); a theme's theme.json
 //     (and LICENSE, nothing else), parsed, as listed;
+//     Each shot a version lists (shots/<sha256>.<ext>, the catalog's screenshots) is checked on every run: its size and SHA-256 (the copy in shots/;
+//     with --live the published bytes, streamed and hashed), the header's type and pixel size against the listing only with --archives (png or webp, as the
+//     app's own sniff reads it, release-lib.mjs shotHeaderProblem); each file is read once and checked for every version that names it.
 //  6. --live only: index.json and index.json.minisig are served with `Cache-Control: no-cache`.
 //  7. a folder with --live: the folder against the index served now (reads only: the live head and signature verified with the same keys, the
 //     one catalog that head names). FAIL when the folder's head or catalog `generated` is older than the live one (a stale folder, re-signed
@@ -43,11 +46,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { CUSTOM_KEY_MARKER, ROOT, catalogProblems, customKeys, fetchCapped, hashFile, loadHost, loadHostMarket, noCache, prefixProblem, refuseSecretKeys, shown,
-  verifyArchives, writeCustomKeyMarker } from './release-lib.mjs';
+  shotHeaderProblem, verifyArchives, verifyShots, writeCustomKeyMarker } from './release-lib.mjs';
 
 const usage = (why) => {
   if (why) console.error(why);
-  console.error('usage: node scripts/index-verify.mjs <index folder> [--test-key | --key <pub file>...] [--prefix <URL>] [--archives]\n       node scripts/index-verify.mjs <index folder> --live [--test-key | --key <pub file>...] [--prefix <URL>] [--archives]   (also compares with the published index)\n       node scripts/index-verify.mjs --live [--test-key | --key <pub file>...] [--prefix <URL>] [--archives]');
+  console.error('usage: node scripts/index-verify.mjs <index folder> [--test-key | --key <pub file>...] [--prefix <URL>] [--archives]   (--archives also reads the contents of the archives and the headers of the shots; size and SHA-256 of both are checked always)\n       node scripts/index-verify.mjs <index folder> --live [--test-key | --key <pub file>...] [--prefix <URL>] [--archives]   (also compares with the published index)\n       node scripts/index-verify.mjs --live [--test-key | --key <pub file>...] [--prefix <URL>] [--archives]');
   process.exit(2);
 };
 const args = process.argv.slice(2);
@@ -183,6 +186,11 @@ function contentsProblem(bytes, l, v) {
   }
 }
 
+/** --archives: what in the shot `bytes` differs from its listing `s` (type by the file name, pixel size), or null. */
+function shotContentsProblem(bytes, _l, _v, s, name) {
+  return shotHeaderProblem(M, bytes, name.endsWith('.png') ? 'png' : 'webp', s);
+}
+
 // ---- 1-3: the head ----------------------------------------------------------------------------------------------------------------------
 const headBytes = await readFile('index.json', I.MAX_HEAD_BYTES, { needNoCache: true });
 const sigBytes = await readFile('index.json.minisig', I.MAX_INDEX_SIG_BYTES, { needNoCache: true });
@@ -247,6 +255,9 @@ if (failed === before) pass(`${catName} (${cat.plugins.length} listings, ${cat.r
 // ---- 5: the archives the kept listings name ---------------------------------------------------------------------------------------------
 // Each archive URL (archives/<name>: checked by the parser) read once and checked for every listing version naming it, then dropped.
 await verifyArchives(cat.plugins, P, { digest: archiveDigest, ...(archives ? { contents: contentsProblem } : {}), pass, bad });
+// The screenshot files the same way (shots/<sha256>.<png|webp>): size and SHA-256 on every run, the header (a still image of the type the
+// name says, the declared width and height) with --archives. sniffShot never sees the name: the type-against-name check is here.
+await verifyShots(cat.plugins, P, { digest: archiveDigest, ...(archives ? { contents: shotContentsProblem } : {}), pass, bad });
 
 // ---- 7: a folder against the published index (--live with a folder) -------------------------------------------------------------------------
 /** The live file `name` (at most `max` bytes), or {why}. */

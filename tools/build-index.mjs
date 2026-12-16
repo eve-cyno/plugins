@@ -44,7 +44,7 @@ import { createRequire } from 'node:module';
 import { createReport } from './lib/summary.mjs';
 import { printableLine } from './lib/github.mjs';
 import {
-  LIFETIME_MS, PREFIXES, ROOT, buildIndex, fetchArchive, headBoundsProblem, indexKeys, liveVerifies, notBroken, pacer, prefixProblem,
+  LIFETIME_MS, PREFIXES, ROOT, buildIndex, fetchFile, headBoundsProblem, indexKeys, liveVerifies, notBroken, pacer, prefixProblem,
   readJson, readLive, refusalLines, revKey, runVendored, sha256, treeDiff,
 } from './lib/indexbuild.mjs';
 
@@ -313,16 +313,26 @@ async function stepResign() {
     const signed = path.join(work, 'signed');
     fs.mkdirSync(path.join(signed, 'catalog'), { recursive: true });
     fs.mkdirSync(path.join(signed, 'archives'));
+    fs.mkdirSync(path.join(signed, 'shots'));
     fs.writeFileSync(path.join(signed, 'index.json'), live.headBytes);
     fs.writeFileSync(path.join(signed, 'index.json.minisig'), live.sigBytes);
     fs.writeFileSync(path.join(signed, ...live.catalogName.split('/')), live.catalogBytes);
     const archives = new Map();
     for (const l of live.catalog.plugins) for (const v of l.versions) {
       const name = v.archive.url.slice(prefix.length);
-      if (archives.has(name)) continue;
-      const why = await fetchArchive(prefix, name, v.archive.size, v.archive.sha256, path.join(signed, ...name.split('/')), pace);
-      if (why) refuse(`a live archive: ${why}`, work);
-      archives.set(name, { name, sha256: v.archive.sha256, size: v.archive.size, url: v.archive.url });
+      if (!archives.has(name)) {
+        const why = await fetchFile(prefix, name, v.archive.size, v.archive.sha256, path.join(signed, ...name.split('/')), pace);
+        if (why) refuse(`a live archive: ${why}`, work);
+        archives.set(name, { name, sha256: v.archive.sha256, size: v.archive.size, url: v.archive.url });
+      }
+      // SHOTS D5: the shots of the live catalog, once per name, in the same list (upload.mjs step 2 counts them).
+      for (const s of v.screenshots ?? []) {
+        const sname = s.url.slice(prefix.length);
+        if (archives.has(sname)) continue;
+        const sWhy = await fetchFile(prefix, sname, s.size, s.sha256, path.join(signed, ...sname.split('/')), pace);
+        if (sWhy) refuse(`a live screenshot: ${sWhy}`, work);
+        archives.set(sname, { name: sname, sha256: s.sha256, size: s.size, url: s.url });
+      }
     }
     const r = await runVendored('index-build.mjs', ['--resign', signed, out, '--prefix', prefix, ...(a.key ?? []).flatMap(k => ['--key', path.resolve(k)])]);
     if (r.code !== 0) refuse(`index-build.mjs --resign refused: ${refusalLines(r).join(' | ') || `exit ${r.code}`}`, work);

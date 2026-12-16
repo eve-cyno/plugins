@@ -33,8 +33,10 @@ var __importStar = (this && this.__importStar) || (function () {
     };
 })();
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.isRevocationReason = exports.catalogUrl = exports.indexComment = exports.ARCHIVE_NAME_RE = exports.MAX_FLAGS = exports.MAX_CATEGORIES = exports.MAX_VERSIONS = exports.MAX_REVOCATIONS = exports.MAX_LISTINGS = exports.CATEGORIES = exports.INDEX_RETRY_MS = exports.INDEX_EVERY_MS = exports.ARCHIVE_IDLE_MS = exports.INDEX_TIMEOUT_MS = exports.DEFAULT_INDEX_LIFETIME_DAYS = exports.MAX_INDEX_LIFETIME_MS = exports.MAX_ARCHIVE_BYTES = exports.MAX_CATALOG_BYTES = exports.MAX_INDEX_SIG_BYTES = exports.MAX_HEAD_BYTES = exports.INDEX_URL = exports.MARKET_URL_PREFIX = void 0;
+exports.isRevocationReason = exports.shotPathOk = exports.catalogUrl = exports.indexComment = exports.SHOT_NAME_RE = exports.SHOT_PATH_RE = exports.SHOT_MAX_PIXELS = exports.SHOT_MAX_SIDE = exports.SHOT_MIN_SIDE = exports.SHOT_MAX_BYTES = exports.SHOT_MAX = exports.ARCHIVE_NAME_RE = exports.MAX_FLAGS = exports.MAX_CATEGORIES = exports.MAX_VERSIONS = exports.MAX_REVOCATIONS = exports.MAX_LISTINGS = exports.CATEGORIES = exports.INDEX_RETRY_MS = exports.INDEX_EVERY_MS = exports.ARCHIVE_IDLE_MS = exports.INDEX_TIMEOUT_MS = exports.DEFAULT_INDEX_LIFETIME_DAYS = exports.MAX_INDEX_LIFETIME_MS = exports.MAX_ARCHIVE_BYTES = exports.MAX_CATALOG_BYTES = exports.MAX_INDEX_SIG_BYTES = exports.MAX_HEAD_BYTES = exports.INDEX_URL = exports.MARKET_URL_PREFIX = void 0;
 exports.isIndexTime = isIndexTime;
+exports.shotUrlOf = shotUrlOf;
+exports.shotsProblem = shotsProblem;
 exports.parseIndexHead = parseIndexHead;
 exports.verifyIndexHead = verifyIndexHead;
 exports.catalogMatches = catalogMatches;
@@ -57,6 +59,10 @@ exports.themeListingDifference = themeListingDifference;
 // - Failure rule (R22): a broken head, a broken catalog structure, a `generated` later than the head's, duplicate ids or ANY malformed
 //   revocation refuse the whole index (`bad_index`); one malformed listing is dropped and counted (`dropped`), so one bad entry cannot hide
 //   every other plugin or a revocation; an unknown `type` is ignored; an unknown category is removed from its listing.
+// - Screenshots (SHOTS D1-D4): a version may carry 1..SHOT_MAX `screenshots`, each named by its content in the mirror
+//   (`${prefix}shots/<sha256>.<png|webp>`). A malformed `screenshots` field drops only that version's shots, never the listing, and is
+//   counted (`shotsDropped`): a later widening of a limit then costs an old host the gallery, not the plugin. Publishing stays strict
+//   (shotsProblem names the first failing field). Themes may carry shots too.
 // - Errors are coded `bad_index` or `too_large`; their messages name a field, never a value from the index.
 const crypto = __importStar(require("node:crypto"));
 const semver = __importStar(require("semver"));
@@ -87,10 +93,21 @@ exports.MAX_CATEGORIES = 4;
 exports.MAX_FLAGS = 32;
 /** The `<name>` of an archive URL, `prefix + 'archives/' + <name>`. */
 exports.ARCHIVE_NAME_RE = /^[a-z0-9][a-z0-9.-]{0,120}\.zip$/;
+// Screenshot limits (SHOTS D4). The repo's own byte policy (300 KiB) is the plugins repo's, not a host rule.
+exports.SHOT_MAX = 5;
+exports.SHOT_MAX_BYTES = 1_048_576;
+exports.SHOT_MIN_SIDE = 320;
+exports.SHOT_MAX_SIDE = 2560;
+/** width x height: bounds the decoded RGBA at 16 MiB. */
+exports.SHOT_MAX_PIXELS = 4_194_304;
+/** An entry's screenshot `path`, relative to the folder of the version's archive URL (D2): no `..`, `%`, `?`, `#`, `:`, upper case or subfolder. */
+exports.SHOT_PATH_RE = /^(shots\/)?[a-z0-9][a-z0-9-]{0,60}\.(png|webp)$/;
+/** The `<name>` of a catalog screenshot URL, `prefix + 'shots/' + <name>`: the file's SHA-256 and its type (D3). */
+exports.SHOT_NAME_RE = /^[0-9a-f]{64}\.(png|webp)$/;
 const FLAG_KEY = /^[a-z][a-z0-9-]{0,31}$/;
 const SHA256 = /^[0-9a-f]{64}$/;
 const MAX_SOURCE = 300, MAX_RANGE = 64, MAX_VERSION = 64;
-const TEXT = { name: 60, author: 60, summary: 120, description: 4000, changes: 2000, reason: 200 };
+const TEXT = { name: 60, author: 60, summary: 120, description: 4000, changes: 2000, reason: 200, shotCaption: 120 };
 /** The trusted comment an index head's signature carries. */
 const indexComment = (generated) => `eve-cyno-index v1 ${generated}`;
 exports.indexComment = indexComment;
@@ -140,6 +157,69 @@ function checkPrefix(prefix) {
 function archiveUrlOk(u, prefix) {
     const base = `${prefix}archives/`;
     return canonical(u) && u.startsWith(base) && exports.ARCHIVE_NAME_RE.test(u.slice(base.length));
+}
+/** True when `path` is a valid entry screenshot path (SHOT_PATH_RE). */
+const shotPathOk = (path) => typeof path === 'string' && exports.SHOT_PATH_RE.test(path);
+exports.shotPathOk = shotPathOk;
+/**
+ * The URL an entry's screenshot is fetched from: `path` resolved against the version's archive URL (D2). Throws on a path that is not
+ * shotPathOk, so a URL outside the archive's folder is never made. The caller still checks the result as it checks the archive URL.
+ */
+function shotUrlOf(archiveUrl, path) {
+    if (!(0, exports.shotPathOk)(path))
+        throw new TypeError('screenshot path: not a valid path');
+    return new URL(path, archiveUrl).href;
+}
+/** A version's `screenshots` value read strictly: the items (six known fields each, unknown keys ignored), or the first failing field. */
+function readShots(v, prefix) {
+    if (!Array.isArray(v) || v.length < 1 || v.length > exports.SHOT_MAX)
+        return 'screenshots';
+    const base = `${prefix}shots/`;
+    const shots = [];
+    const seen = new Set();
+    for (let i = 0; i < v.length; i++) {
+        const at = `screenshots[${i}]`, x = v[i];
+        if (!isObj(x))
+            return at;
+        const { sha256, url, size, width, height, caption } = x;
+        if (typeof sha256 !== 'string' || !SHA256.test(sha256))
+            return `${at}.sha256`;
+        if (!canonical(url) || !url.startsWith(base) || !exports.SHOT_NAME_RE.test(url.slice(base.length)) || url.slice(base.length, base.length + 64) !== sha256)
+            return `${at}.url`;
+        if (!isSize(size) || size > exports.SHOT_MAX_BYTES)
+            return `${at}.size`;
+        const side = (n) => typeof n === 'number' && Number.isSafeInteger(n) && n >= exports.SHOT_MIN_SIDE && n <= exports.SHOT_MAX_SIDE;
+        if (!side(width))
+            return `${at}.width`;
+        if (!side(height))
+            return `${at}.height`;
+        if (width * height > exports.SHOT_MAX_PIXELS)
+            return `${at}.pixels`;
+        if (!displayOk(caption, TEXT.shotCaption))
+            return `${at}.caption`;
+        if (seen.has(sha256))
+            return `${at}.sha256`;
+        seen.add(sha256);
+        shots.push({ url, sha256, size, width, height, caption });
+    }
+    return shots;
+}
+/**
+ * Why a raw catalog version's `screenshots` field is malformed (the first failing field, `screenshots[2].width` say), or null when it is
+ * valid or absent. Strict, for the publishing tools: the client drops such a field alone and counts it (`shotsDropped`).
+ */
+function shotsProblem(rawVersion, prefix = exports.MARKET_URL_PREFIX) {
+    if (!isObj(rawVersion))
+        return 'not an object';
+    if (rawVersion.screenshots === undefined)
+        return null;
+    try {
+        const r = readShots(rawVersion.screenshots, prefix);
+        return typeof r === 'string' ? r : null;
+    }
+    catch {
+        return 'screenshots';
+    }
 }
 // Display text: one line, trimmed, the manifest's display rule (manifest.ts displayProblem). Printable ASCII takes a fast path that
 // gives the same answer (every printable ASCII character but the space is a letter, digit, symbol or punctuation mark).
@@ -304,7 +384,7 @@ class Drop extends Error {
 const drop = (why) => { throw new Drop(why); };
 const KNOWN_TYPES = new Set(['plugin', 'theme']);
 const CATEGORY_SET = new Set(exports.CATEGORIES);
-function parseVersion(x, type, prefix, i) {
+function parseVersion(x, type, prefix, i, removed) {
     const at = `versions[${i}]`;
     if (!isObj(x))
         return drop(at);
@@ -325,6 +405,20 @@ function parseVersion(x, type, prefix, i) {
         drop(`${at}.archive.size`);
     const out = { version: x.version, released: x.released, changes: x.changes,
         archive: { url: a.url, sha256: a.sha256, size: a.size } };
+    // Before the theme return: a theme may carry shots (D2 precision 1). A malformed field removes the shots only (D3).
+    if (x.screenshots !== undefined) {
+        let shots;
+        try {
+            shots = readShots(x.screenshots, prefix);
+        }
+        catch {
+            shots = 'screenshots';
+        }
+        if (typeof shots === 'string')
+            removed.shots++;
+        else
+            out.screenshots = shots;
+    }
     if (type === 'theme')
         return out; // a theme package carries values only: no engines, no permissions
     if (typeof x.engines !== 'string' || x.engines.length > MAX_RANGE || semver.validRange(x.engines) === null)
@@ -344,7 +438,7 @@ function parseVersion(x, type, prefix, i) {
     return { ...out, engines: x.engines, permissions };
 }
 /** A listing of a known type, or a Drop naming the first field that is wrong. */
-function parseListing(x, prefix) {
+function parseListing(x, prefix, removed = { shots: 0 }) {
     const type = x.type;
     if (!isListingId(x.id))
         drop('id');
@@ -367,7 +461,7 @@ function parseListing(x, prefix) {
     const vs = x.versions;
     if (!Array.isArray(vs) || vs.length < 1 || vs.length > exports.MAX_VERSIONS)
         return drop('versions');
-    const versions = vs.map((v, i) => parseVersion(v, type, prefix, i));
+    const versions = vs.map((v, i) => parseVersion(v, type, prefix, i, removed));
     versions.sort((a, b) => semver.rcompare(a.version, b.version));
     for (let i = 1; i < versions.length; i++)
         if (semver.eq(versions[i - 1].version, versions[i].version))
@@ -425,8 +519,10 @@ function listingProblem(raw, prefix = exports.MARKET_URL_PREFIX) {
 }
 /**
  * Parses the catalog a verified head names. Its size and SHA-256 must match the head before one byte is decoded (else bad_index, so
- * nothing of a substituted catalog is read). Throws coded `bad_index` or `too_large` (over MAX_CATALOG_BYTES). `admit` (Task 5's
- * reserved names) may refuse a listing: it is dropped and counted like a malformed one, and so is one it throws on.
+ * nothing of a substituted catalog is read). Throws coded `bad_index` or `too_large` (over MAX_CATALOG_BYTES). `tag` (a private
+ * source) runs first on each well-formed listing and returns the listing to keep, or null to drop it. `admit` (Task 5's reserved names)
+ * then reads what `tag` made and may refuse it. A listing `tag` or `admit` refuses or throws on is dropped and counted like a malformed
+ * one; `shotsDropped` counts the shot drops of kept listings only.
  */
 function parseCatalog(bytes, head, o = {}) {
     const prefix = o.prefix ?? exports.MARKET_URL_PREFIX;
@@ -464,33 +560,37 @@ function parseCatalog(bytes, head, o = {}) {
         }
         const revoked = v.revoked.map(parseRevocation);
         const plugins = [];
-        let dropped = 0;
+        let dropped = 0, shotsDropped = 0;
         for (const e of entries) {
             if (isObj(e) && typeof e.type === 'string' && !KNOWN_TYPES.has(e.type))
                 continue; // a type of a later format: ignored, not counted
             let l;
+            const removed = { shots: 0 };
             try {
                 if (!isObj(e) || !KNOWN_TYPES.has(e.type))
                     drop('type');
-                l = parseListing(e, prefix);
+                l = parseListing(e, prefix, removed);
             }
             catch {
                 dropped++;
                 continue;
             }
-            let admitted = false;
+            let kept = null;
             try {
-                admitted = o.admit ? o.admit(l) === true : true;
+                const t = o.tag ? o.tag(l) : l;
+                kept = t !== null && (!o.admit || o.admit(t) === true) ? t : null;
             }
             catch {
-                admitted = false;
+                kept = null;
             }
-            if (admitted)
-                plugins.push(l);
+            if (kept) {
+                plugins.push(kept);
+                shotsDropped += removed.shots;
+            }
             else
-                dropped++;
+                dropped++; // a dropped listing counts once, in `dropped`
         }
-        return { schema: 1, generated: v.generated, plugins, revoked, dropped };
+        return { schema: 1, generated: v.generated, plugins, revoked, dropped, shotsDropped };
     });
 }
 /**
