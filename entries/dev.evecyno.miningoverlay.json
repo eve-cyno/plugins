@@ -13,6 +13,54 @@
   "source": null,
   "versions": [
     {
+      "version": "0.1.3",
+      "released": "2026-12-16",
+      "changes": "Ice and ore compression lowers the hold estimate; an Orca switch per character and Reset all but Orca; Marketplace screenshots.",
+      "engines": "^1.29",
+      "permissions": {
+        "gameEvents": [
+          "mining",
+          "notice"
+        ],
+        "overlays": true,
+        "characters": "all",
+        "optional": {
+          "esi": [
+            "esi-location.read_ship_type.v1"
+          ]
+        }
+      },
+      "url": "https://downloads.eve-cyno.dev/plugins/dev.evecyno.miningoverlay/0.1.3/dev.evecyno.miningoverlay-0.1.3.zip",
+      "sha256": "0046791d278608eee0c73226450ac5f57dddca100df486bd6088884a1c927b7b",
+      "size": 157391,
+      "screenshots": [
+        {
+          "path": "shots/01-overlay.webp",
+          "caption": "The overlay shows one row per mining pilot: state, yield and how full the hold is.",
+          "width": 640,
+          "height": 400,
+          "size": 9288,
+          "sha256": "2bed2df0c2a2dd42ee53fc0e2f4b028b492aac269c5bb0c43344b647675a6948"
+        },
+        {
+          "path": "shots/02-hulls.webp",
+          "caption": "Pick a hull for each pilot so that the overlay can estimate how full the hold is.",
+          "width": 760,
+          "height": 737,
+          "size": 45726,
+          "sha256": "2eb7b08a595fabd5e4cfe294b5ff5098f610537f4470d4d385d772174ed8d66d"
+        },
+        {
+          "path": "shots/03-overlay-window.webp",
+          "caption": "Place the overlay in any screen corner, then set its size, opacity and density.",
+          "width": 760,
+          "height": 491,
+          "size": 19910,
+          "sha256": "37cbaada4455e6c2fb18abee6ff7855bc6f73f37470324b42aea439032eb026a"
+        }
+      ]
+    },
+    {
       "version": "0.1.2",
       "released": "2026-11-30",
       "changes": "Move overlay: drag the overlay to any position on any monitor and change its width; opacity 20 to 100 %; a separate default spot.",
