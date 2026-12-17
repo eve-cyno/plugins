@@ -379,6 +379,7 @@ describe('E2E resign shots', () => {
   });
 
   test('E2E-check-publish-shots: C8 holds a live version to its screenshots as the catalog holds them (all but the path)', async () => {
+    // Depends on the live index `index-shots` and the shot cache written by E2E-resign-shots earlier in this describe.
     const check = (head) => run('tools/check.mjs', ['publish', '--base', base, '--head', head, '--archive-cache', path.join(T, 'cache'), '--target', 'production']);
     servedRoot = path.join(T, 'index-shots');
     const base = path.join(T, 'base-shots');
@@ -400,6 +401,7 @@ describe('E2E resign shots', () => {
       order: [S2, S1],
       removed: undefined,
       ext: [{ ...S1, path: 'shots/board.webp' }, S2],
+      dropped: [S1],
     };
     for (const [name, shots] of Object.entries(variants)) {
       const v110 = version('1.1.0', A110, { screenshots: shots });
