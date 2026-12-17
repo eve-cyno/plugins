@@ -18,7 +18,7 @@
 //     NEEDS REVIEW <classes> when any is set.
 //   publish --base <dir> --head <dir> --target production|test [--summary <file>] [--archive-cache <dir>]   publish.yml, job build
 //     The refusals of `refuse` against the live base (tools/build-index.mjs base: catalog.json, or an empty tree for a first or a test
-//     publish; with --repair true a verified candidate run's catalog and the union of revocations, recovery R2), C15 only "well-formed, not in the future" (UTC), C8 on all a catalog holds of a version (it holds no author URL); the review
+//     publish; with --repair true a verified candidate run's catalog and the union of revocations, recovery R2), C15 only "well-formed, not in the future" (UTC), C8 on all a catalog holds of a version (it holds no author URL and no screenshot path); the review
 //     classes are printed as information.
 // A base folder is a tree (entries/, revoked.json) or a base written by build-index.mjs base (catalog.json). Archives come from
 // --archive-cache (<sha256>.zip; checked like a download, C5) or from the author's URL (C4), and are kept there. A version on the base
@@ -35,9 +35,9 @@ import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { createRequire } from 'node:module';
 import semver from 'semver';
-import { MARKET_URL_PREFIX, checkCatalogMirrors, checkEntry as entryProblems, checkIds, checkVersionRules, isListed, readEntries, toListing } from './lib/entries.mjs';
+import { MARKET_URL_PREFIX, catalogShot, checkCatalogMirrors, checkEntry as entryProblems, checkIds, checkVersionRules, isListed, readEntries, toListing } from './lib/entries.mjs';
 import { DOGMA_PACKAGE, checkArchiveBytes, dogmaManifests } from './lib/archives.mjs';
-import { checkEntry as diffEntry, checkNames, versionBefore, wasmReason } from './lib/diff.mjs';
+import { checkEntry as diffEntry, checkNames, sameEntry, versionBefore, wasmReason } from './lib/diff.mjs';
 import { checkProvenance } from './lib/provenance.mjs';
 import { PREFIXES, ROOT, buildIndex, obtainArchive, prefixProblem, readJson, refusalLines, revKey, runVendored } from './lib/indexbuild.mjs';
 import { createReport } from './lib/summary.mjs';
@@ -110,15 +110,21 @@ function readBase(dir) {
     if (!isObj(cat.value) || !Array.isArray(cat.value.plugins) || !Array.isArray(cat.value.revoked)) { R.fail('base', 'catalog.json is not a catalog'); return null; }
     const entries = cat.value.plugins.filter(l => isObj(l) && typeof l.id === 'string' && Array.isArray(l.versions)).map(l => ({
       id: l.id, type: l.type, name: l.name, author: l.author, firstParty: l.firstParty === true, maintainers: [],
-      // every field of a version as the head wrote it (index-build.mjs copies them unchanged) but the author URL, which a catalog names not
-      versions: l.versions.map(v => ({ version: v.version, released: v.released, changes: v.changes, sha256: v.archive?.sha256, size: v.archive?.size, engines: v.engines, permissions: v.permissions })),
+      // every field of a version as the head wrote it (index-build.mjs copies them unchanged) but the author URL, which a catalog names
+      // not; screenshots as the catalog holds them (each at its mirror URL, without the author's path), which liveBase maps back
+      versions: l.versions.map(v => ({
+        version: v.version, released: v.released, changes: v.changes, sha256: v.archive?.sha256, size: v.archive?.size, engines: v.engines, permissions: v.permissions,
+        ...(isObj(v) && Object.hasOwn(v, 'screenshots') ? { screenshots: v.screenshots } : {}),
+      })),
     }));
     // A repair base (build-index.mjs base --repair true, recovery R2) is a verified candidate run's catalog, not the live one; its lifts
     // count against the union of every verified candidate's revocations, as the compare step counts them.
     const repair = meta.value?.kind === 'repair';
     if (repair && !Array.isArray(meta.value.union)) { R.fail('base', 'the repair base names no union of revocations'); return null; }
     R.note(`base: ${repair ? `the repair base (run ${meta.value.baseRun}'s verified catalog; its revocations: the union of ${meta.value.union.length})` : 'the live catalog'}${meta.value?.generated ? ` of the head generated ${meta.value.generated}` : ''} (${entries.length} listings)`);
-    return { kind: 'catalog', entries: new Map(entries.map(e => [e.id, e])), revoked: repair ? meta.value.union : cat.value.revoked };
+    // The prefix the base was read from (build-index.mjs base writes it to BASE.json): the catalog names each screenshot under it.
+    const prefix = typeof meta.value?.prefix === 'string' ? meta.value.prefix : MARKET_URL_PREFIX;
+    return { kind: 'catalog', prefix, entries: new Map(entries.map(e => [e.id, e])), revoked: repair ? meta.value.union : cat.value.revoked };
   }
   let st = null;
   try { st = fs.lstatSync(path.join(dir, 'entries')); } catch { /* checked below */ }
@@ -138,14 +144,28 @@ const revokedOn = (base, id, version) => base.revoked.some(r => isObj(r) && r.id
 
 /**
  * Against a live catalog: the base entry that C8 and C10 hold head entry `e` to (`b`: its listing in the catalog, or null). A catalog
- * names no author URL, and it leaves out the versions its revocations name, the unlisted ones and an entry with no version left; such a
- * head version was merged before (the pull request's checks held it to the base tree), so it counts as on the base as the head holds it
- * (C4-C7 still check a revoked one here, since the live catalog does not list it). Null when no version of `e` is on the base.
+ * names no author URL and no screenshot path: the head's URL stands in, and so does each head screenshot whose catalog item (catalogShot)
+ * is the live one at the same place, so C8 compares everything else a catalog holds of a screenshot. A catalog leaves out the versions
+ * its revocations name, the unlisted ones and an entry with no version left; such a head version was merged before (the pull request's
+ * checks held it to the base tree), so it counts as on the base as the head holds it (C4-C7 still check a revoked one here, since the
+ * live catalog does not list it). Null when no version of `e` is on the base.
  */
 function liveBase(e, b, base) {
-  const live = (b?.versions ?? []).map(v => ({ ...v, url: e.versions.find(x => x.version === v.version)?.url }));
+  const live = (b?.versions ?? []).map(v => {
+    const h = e.versions.find(x => x.version === v.version);
+    return { ...v, url: h?.url, ...(Object.hasOwn(v, 'screenshots') ? { screenshots: headShots(v.screenshots, h?.screenshots, base.prefix) } : {}) };
+  });
   const kept = e.versions.filter(v => !onBase(b, v.version) && (revokedOn(base, e.id, v.version) || !isListed(v)));
   return b || kept.length > 0 ? { ...(b ?? e), versions: [...live, ...kept] } : null;
+}
+
+/** Live screenshot items, each one whose head item at the same place maps to it (catalogShot under `prefix`) replaced by that item. */
+function headShots(live, head, prefix) {
+  if (!Array.isArray(live)) return live;
+  return live.map((s, i) => {
+    const h = Array.isArray(head) ? head[i] : undefined;
+    return isObj(h) && typeof h.path === 'string' && sameEntry(catalogShot(h, prefix), s) ? h : s;
+  });
 }
 
 // ---- C4-C7, C12: the archive of every listed version not on the base ----------------------------------------------------------------------
@@ -181,7 +201,7 @@ function checkRules(head, base) {
   const before = R.failed;
   for (const e of head.entries) {
     let b = base.entries.get(e.id) ?? null;
-    // A live catalog names no author URL: C8 holds a live version to everything else the catalog holds of it (plan 4.2).
+    // A live catalog names no author URL and no screenshot path: C8 holds a live version to everything else the catalog holds of it (plan 4.2).
     if (base.kind === 'catalog') b = liveBase(e, b, base);
     for (const p of checkVersionRules(e, b)) R.fail(p.check, p.message);
     for (const why of checkNames(e, base.entries.get(e.id) ?? null, head.entries)) R.fail('C3', why.replace(/^C3 /, ''));

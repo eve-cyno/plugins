@@ -33,7 +33,7 @@ const shortSha = (s) => (typeof s === 'string' ? s.slice(0, 12) : String(s));
 export const mirrorUrl = (sha256) => `${MARKET_URL_PREFIX}archives/${sha256}.zip`;
 
 /** The mirror URL of a screenshot: prefix + 'shots/' + sha256 + '.' + ext, ext `png` or `webp` (SHOTS D3, C9). */
-export const shotMirrorUrl = (sha256, ext) => `${MARKET_URL_PREFIX}shots/${sha256}.${ext}`;
+export const shotMirrorUrl = (sha256, ext, prefix = MARKET_URL_PREFIX) => `${prefix}shots/${sha256}.${ext}`;
 
 /** The type of an entry screenshot path, from its extension (`png` or `webp`; the path is shotPathOk). */
 const shotExt = (p) => p.slice(p.lastIndexOf('.') + 1);
@@ -92,13 +92,16 @@ function listingOf(entry, versions) {
       ...pick(v, ['version', 'released', 'changes']),
       archive: { url: mirrorUrl(v.sha256), sha256: v.sha256, size: v.size },
       ...(entry.type === 'plugin' ? pick(v, ['engines', 'permissions']) : {}),
-      ...(v.screenshots === undefined ? {} : { screenshots: v.screenshots.map(catalogShot) }),
+      ...(v.screenshots === undefined ? {} : { screenshots: v.screenshots.map(s => catalogShot(s)) }),
     })),
   };
 }
 
-/** A catalog screenshot item of an entry item (SHOTS D3): the file at its mirror name, the declared fields unchanged. */
-const catalogShot = (s) => ({ url: shotMirrorUrl(s.sha256, shotExt(s.path)), sha256: s.sha256, size: s.size, width: s.width, height: s.height, caption: s.caption });
+/**
+ * A catalog screenshot item of an entry item (SHOTS D3): the file at its mirror name under `prefix` (default the production one), the
+ * declared fields unchanged. `s.path` must be a string.
+ */
+export const catalogShot = (s, prefix = MARKET_URL_PREFIX) => ({ url: shotMirrorUrl(s.sha256, shotExt(s.path), prefix), sha256: s.sha256, size: s.size, width: s.width, height: s.height, caption: s.caption });
 
 /** The catalog listing of an entry: its listed versions (never an unlisted one). Needs a shape-valid entry. */
 export const toListing = (entry) => listingOf(entry, entry.versions.filter(isListed));

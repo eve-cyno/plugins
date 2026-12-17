@@ -377,6 +377,47 @@ describe('E2E resign shots', () => {
     assert.equal(r.code, 1, said);
     assert.match(said, /^REFUSED: not set in the environment mirror: R2_/m, 'it stops only where the run needs R2, which a test has not');
   });
+
+  test('E2E-check-publish-shots: C8 holds a live version to its screenshots as the catalog holds them (all but the path)', async () => {
+    const check = (head) => run('tools/check.mjs', ['publish', '--base', base, '--head', head, '--archive-cache', path.join(T, 'cache'), '--target', 'production']);
+    servedRoot = path.join(T, 'index-shots');
+    const base = path.join(T, 'base-shots');
+    const b = await run('tools/build-index.mjs', ['base', '--target', 'production', '--repair', 'false', '--out', base, ...keyArgs()]);
+    servedRoot = path.join(T, 'index');
+    assert.equal(b.code, 0, b.stdout + b.stderr);
+
+    // The tree the live catalog was built from: nothing changed, so C8 sees no change (every publish after the first with shots failed).
+    const same = await check(path.join(T, 'tree-shots'));
+    assert.equal(same.code, 0, same.stdout + same.stderr);
+    assert.doesNotMatch(same.stdout, /^FAIL C8/m);
+    assert.equal(same.stdout.trim().split('\n').at(-1), 'CHECKS PASSED');
+
+    // Each change to what the catalog holds of a merged version's screenshots is refused.
+    const S3 = shotItem('shots/other.png', pngBytes(1280, 720), { height: 720 });
+    const variants = {
+      caption: [{ ...S1, caption: 'Another caption' }, S2],
+      bytes: [S3, S2],
+      order: [S2, S1],
+      removed: undefined,
+      ext: [{ ...S1, path: 'shots/board.webp' }, S2],
+    };
+    for (const [name, shots] of Object.entries(variants)) {
+      const v110 = version('1.1.0', A110, { screenshots: shots });
+      if (shots === undefined) delete v110.screenshots;
+      const tree = writeTree(path.join(T, `tree-shots-${name}`), { entries: [pluginEntry([v110, version('1.0.0', A100, { screenshots: [S1] })]), shotEntries()[1]], revoked: [] });
+      const r = await check(tree);
+      assert.equal(r.code, 1, `${name}\n${r.stdout}${r.stderr}`);
+      assert.match(r.stdout, /^FAIL C8 dev\.example\.intel 1\.1\.0: screenshots of a merged version never changes/m, name);
+    }
+
+    // A renamed file with the same bytes and extension is not visible against a catalog (it holds no path, as it holds no author URL).
+    const renamed = writeTree(path.join(T, 'tree-shots-path'), {
+      entries: [pluginEntry([version('1.1.0', A110, { screenshots: [{ ...S1, path: 'shots/renamed-board.png' }, S2] }), version('1.0.0', A100, { screenshots: [S1] })]), shotEntries()[1]], revoked: [],
+    });
+    const p = await check(renamed);
+    assert.equal(p.code, 0, p.stdout + p.stderr);
+    assert.doesNotMatch(p.stdout, /^FAIL C8/m);
+  });
 });
 
 describe('E2E check.mjs', () => {
