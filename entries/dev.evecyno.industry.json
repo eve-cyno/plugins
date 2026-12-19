@@ -13,6 +13,66 @@
   "source": "https://github.com/eve-cyno/eve-cyno-data",
   "versions": [
     {
+      "version": "0.5.0",
+      "released": "2026-12-19",
+      "changes": "A plan that cannot place a step says so: Where warns when none of your places can build a stage, Review names the blocked stage and why, keeps its parts planned, and does not create an empty project. Prices: Build or buy and Review show each item at Jita sell, Jita buy and your own market side by side; the plan is priced at Jita sell, and picking a market no longer plans again. The market can be picked on the Prices page before a product. Order books are reused for 15 minutes, so Review does not keep reading them. Assumed blueprints and blueprints outside your places each fold into one line with a list of names, and Review no longer shows internal engine notes or ids: a facility check names the facility.",
+      "engines": "^1.33",
+      "permissions": {
+        "characters": "all",
+        "esi": [
+          "esi-skills.read_skills.v1"
+        ],
+        "storage": {
+          "quotaMB": 20
+        },
+        "data": [
+          "market.hubs"
+        ],
+        "services": {
+          "assets.stock": "^1",
+          "assets.industry": "^1"
+        },
+        "optional": {
+          "esi": [
+            "esi-universe.read_structures.v1",
+            "esi-corporations.read_structures.v1",
+            "esi-assets.read_corporation_assets.v1",
+            "esi-markets.structure_markets.v1"
+          ],
+          "notifications": true
+        }
+      },
+      "url": "https://downloads.eve-cyno.dev/plugins/dev.evecyno.industry/0.5.0/dev.evecyno.industry-0.5.0.zip",
+      "sha256": "e53d18e4fc0f649dbe45892a818eb4c7f67ce82906200cf694870f2903fc6043",
+      "size": 9363798,
+      "screenshots": [
+        {
+          "path": "shots/01-what.webp",
+          "caption": "Start a project by naming what you want to build, or paste a list.",
+          "width": 1272,
+          "height": 560,
+          "size": 26742,
+          "sha256": "73ac3792cc3858f4954e872867a867cc184491d02a9a258a1384f689c13cf8ac"
+        },
+        {
+          "path": "shots/02-build-or-buy.webp",
+          "caption": "Decide for each group whether to build it or buy it, with the cost and the days it adds.",
+          "width": 1272,
+          "height": 700,
+          "size": 55866,
+          "sha256": "f868616faa040fdaa2bad62b6bc7c960315824a10a15320de1a64a37b59c4741"
+        },
+        {
+          "path": "shots/03-materials.webp",
+          "caption": "See everything still to buy, priced from your market, and copy it as a multibuy.",
+          "width": 1260,
+          "height": 750,
+          "size": 44110,
+          "sha256": "4331dc977ee40647edceb40780f97872693ed5c9dadcbfc2491060a04cbf5b85"
+        }
+      ]
+    },
+    {
       "version": "0.4.4",
       "released": "2026-12-19",
       "changes": "Build or buy: the \"Prices: n of m read from the order book\" count no longer stops partway on a large project; it counts every price read for the plan, also after the order book read has aged.",
