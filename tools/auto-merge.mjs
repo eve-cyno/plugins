@@ -26,7 +26,8 @@
 //      pass (entries.mjs checkVersionRules, C8: no merged version removed or edited; unlisting one is allowed), `source` and
 //      `provenance` (repo, workflow, added or dropped) are unchanged, and a first-party description keeps the Fenris Creations
 //      disclaimer its base had (DISCLAIMERS, verbatim). Description, summary and categories edits otherwise pass;
-//   5. the `checks` job of the pull request's newest check run succeeded on <B> (tools/lib/prrun.mjs);
+//   5. the `checks` job of the pull request's newest check run succeeded on <B> (tools/lib/prrun.mjs), and that run's `review` job
+//      succeeded (a red, skipped or missing review job is a reason);
 //   6. the review classes, recomputed with this worktree's check.mjs review on the trees of <B> and <H>: only new, first-party,
 //      maintenance (vendor-only) and wasm (with --wasm-comments and a matching comment for each flagged version: the newest
 //      project-account wasm-check verdict line naming that <id>@<version> (WASM-CHECK PASS, WASM-CHECK FAIL, NOT FIRST PARTY or
@@ -355,13 +356,19 @@ export async function autoMerge(argv, {
       if (atH === true && disclaimerDropped(be.description, he.description)) reason(`disclaimer dropped ${id}`);
     }
 
-    // 5. The checks job on <B>.
+    // 5. The checks job on <B>, and the review job of the same run.
     const run = await prRun({ pr, head: H, env });
     const detail = run.error ? run.error
       : run.jobs?.checks !== 'success' ? `the checks job concluded ${oneLine(run.jobs?.checks)}`
         : run.base !== B ? `the checks job ran on base ${oneLine(run.base)}` : null;
     if (detail) reason(`checks not green on ${B} (${oneLine(detail)})`);
     else say(`checks job success on ${B} (run ${run.runId})`);
+    // The review job of the same run: green means it ran to a verdict check.yml accepts (step 6 recomputes the classes either way).
+    if (!run.error) {
+      const rv = run.jobs?.review;
+      if (rv !== 'success') reason(`review job not green (${rv === undefined ? 'no review job in the run' : `the review job concluded ${oneLine(rv)}`})`);
+      else say(`review job success (run ${run.runId})`);
+    }
 
     // 6. The review classes, recomputed on the trees of <B> and <H>.
     const TB = path.join(tmp, 'base');

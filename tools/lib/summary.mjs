@@ -60,12 +60,14 @@ export function createReport({ out = (l) => console.log(l), annotate = process.e
     get lines() { return [...lines]; },
     /**
      * Prints the verdict, appends the Markdown summary to `file` (when given) and returns it. A NEEDS REVIEW verdict is also one
-     * warning annotation, right before it: check.yml's review step passes on that verdict (exit 3), so the classes must show on the
-     * run page without a red job.
+     * notice annotation, right before it: check.yml's review step passes on that verdict (exit 3), so the classes must show on the
+     * run page without a red job. A notice, not a warning: GitHub keeps only about 10 warning annotations per step and every FLAG
+     * line above is one, so an aggregate warning would be the one dropped. The job summary (`file`) is the authoritative place; the
+     * annotations are a pointer to it.
      */
     finish(verdict, { title, file } = {}) {
       if (annotate && verdict.startsWith('NEEDS REVIEW ')) {
-        out(`::warning title=${cmd('NEEDS REVIEW', true)}::${cmd(`${clean(verdict)} (the job passes; a maintainer reads these classes before any merge)`)}`);
+        out(`::notice title=${cmd('NEEDS REVIEW', true)}::${cmd(`${clean(verdict)} (the job passes; a maintainer reads these classes before any merge)`)}`);
       }
       out(verdict);
       if (file) {

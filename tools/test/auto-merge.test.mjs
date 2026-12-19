@@ -142,8 +142,9 @@ const prDoc = (H, o = {}) => ({
 });
 const comment = (body, user = { login: REVIEWER.login, id: REVIEWER.id }) => ({ id: Math.floor(Math.random() * 1e9) + 1, user, body });
 
-/** The stub's routes for the repository `r`: `pr` overrides the pull request, `checks` the checks job's conclusion, `logBase` the base it printed. */
-function routes(r, { pr = {}, checks = 'success', logBase = r.B, comments = [], drop = [], raw = {} } = {}) {
+/** The stub's routes for the repository `r`: `pr` overrides the pull request, `checks` the checks job's conclusion, `review` the review job's
+ * (null: no review job in the run), `logBase` the base it printed. */
+function routes(r, { pr = {}, checks = 'success', review = 'success', logBase = r.B, comments = [], drop = [], raw = {} } = {}) {
   const run = {
     id: 1001, name: 'check', path: '.github/workflows/check.yml', event: 'pull_request', head_sha: r.H, run_attempt: 1,
     status: 'completed', conclusion: checks === 'success' ? 'success' : 'failure', created_at: '2026-12-07T12:00:33Z',
@@ -154,7 +155,7 @@ function routes(r, { pr = {}, checks = 'success', logBase = r.B, comments = [], 
     [`GET ${R}/pulls/${PR}`]: { stdout: prDoc(r.H, pr) },
     [`GET ${R}/environments/index`]: { stdout: envDoc('index') },
     [`GET ${R}/actions/workflows/check.yml/runs?event=pull_request&head_sha=${r.H}&per_page=100`]: { stdout: [{ total_count: 1, workflow_runs: [run] }] },
-    [`GET ${R}/actions/runs/1001/attempts/1/jobs?per_page=100`]: { stdout: [{ total_count: 3, jobs: [job(11, 'verify-vendor'), job(12, 'checks', checks), job(13, 'review', 'failure')] }] },
+    [`GET ${R}/actions/runs/1001/attempts/1/jobs?per_page=100`]: { stdout: [{ total_count: review === null ? 2 : 3, jobs: [job(11, 'verify-vendor'), job(12, 'checks', checks), ...(review === null ? [] : [job(13, 'review', review)])] }] },
     [`GET ${R}/actions/jobs/12/logs`]: { stdout: logText(logBase) },
     [`GET ${R}/issues/${PR}/comments?per_page=100`]: { stdout: [comments] },
   };
@@ -509,6 +510,20 @@ describe('auto-merge.mjs: refusals (OWNER MERGE, exit 3)', () => {
   test('AM-checks-failed: the checks job did not succeed', async () => {
     const r = repo({ head: NEW_FP });
     refused(await verdict(r, { checks: 'failure' }), /^checks not green on [0-9a-f]{40}/);
+  });
+  test('AM-review-job: a red, skipped or missing review job is a reason; a green one is not', async () => {
+    const r = repo({ head: NEW_FP });
+    for (const review of ['failure', 'skipped', 'cancelled']) {
+      const v = await verdict(r, { review });
+      refused(v, new RegExp(`^review job not green \\(the review job concluded ${review}\\)$`));
+      assert.doesNotMatch(v.out, /AUTO-MERGE ALLOWED/, review);
+    }
+    const none = await verdict(r, { review: null });
+    refused(none, /^review job not green \(no review job in the run\)$/);
+    assert.doesNotMatch(none.out, /AUTO-MERGE ALLOWED/);
+    const green = await verdict(r, { review: 'success' });
+    assert.equal(green.code, 0, `${green.out}\n${green.err}`);
+    assert.equal(green.last, `AUTO-MERGE ALLOWED ${r.H} onto ${r.B} (ENTRIES-ONLY)`);
   });
   test('AM-checks-skipped: a skipped or cancelled checks job (no log) is the reason checks not green, not an error', async () => {
     const r = repo({ head: NEW_FP });
