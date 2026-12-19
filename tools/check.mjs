@@ -26,7 +26,9 @@
 // prefix, the test one for publish --target test; `none` for no mirror) archives/<sha256>.zip, used only when it is the pinned size and
 // SHA-256, so a broken author link holds up no other pull request. An added version always comes from its author's URL (C4).
 // Lines: PASS / FAIL / FLAG / NOTE (tools/lib/summary.mjs); the last line is CHECKS PASSED, CHECKS FAILED <n>, NEEDS REVIEW <classes>
-// or NO REVIEW NEEDED. Exit 0 passed, 1 refused, 2 usage, 3 needs review.
+// or NO REVIEW NEEDED. Exit 0 passed, 1 refused, 2 usage, 3 needs review. In Actions (GITHUB_ACTIONS=true) each FAIL is an error
+// annotation, each FLAG a warning, and a NEEDS REVIEW verdict one more warning right before it. check.yml's review step passes on
+// exit 3 (so its job is green on review classes alone); tools/auto-merge.mjs and the SDK's check script read exit 3 as before.
 import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';

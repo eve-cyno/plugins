@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // tools/merge-scope.mjs: the scope gate of docs/RUNBOOK.md "Publishing" steps 1.4a (before a local merge) and 1.5a (after it, before
-// the push). check.yml runs the pull request's own tools/check.mjs and workflow file, so its green `checks` and `review` jobs mean
-// something only when the pull request changes nothing but entries: then the jobs ran the base's own code.
+// the push). check.yml runs the pull request's own tools/check.mjs and workflow file, so its `checks` and `review` jobs' results
+// (`review` passes on NEEDS REVIEW too; the classes are in its summary) mean something only when the pull request changes nothing
+// but entries: then the jobs ran the base's own code.
 //   SCOPE ENTRIES-ONLY (exit 0): every change from <base> to <head> is an added or changed regular file (mode 100644, before and
 //     after) named revoked.json or entries/<id>.json, with <id> a plugin id (the vendored host's isPluginId, the grammar C2 applies).
 //   SCOPE OWNER <names> (exit 3): anything else, named: a path outside those names (entries/.gitattributes and entries/.gitkeep

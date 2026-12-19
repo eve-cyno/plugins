@@ -677,8 +677,12 @@ eve-cyno/plugins --ref main -f target=test`, and the owner approves `mirror`. Th
    1. Read its head commit `<H>`: `gh pr view <n> --repo eve-cyno/plugins --json headRefOid --jq .headRefOid`.
    2. Find the newest `check.yml` run of `<H>`: `gh run list --repo eve-cyno/plugins --workflow check.yml --commit <H> --json
       databaseId,headSha,conclusion,createdAt`. Read the jobs, not the run's conclusion: `gh run view <id> --repo eve-cyno/plugins --json jobs --jq '.jobs[]|[.name,.conclusion]'`. The `checks` job
-      must be `success`, and the `review` job `success` or reviewed by the owner. The run's own conclusion is red whenever `review` exits 3
-      (a review class was named), so it cannot be the gate.
+      must be `success`, and so must the `review` job. A green `review` job does not mean that no class was named: it passes on
+      `NEEDS REVIEW <classes>` (check.mjs review exit 3) and fails only on an error or a refusal (`CHECKS FAILED`, a usage error).
+      The classes are its job summary's last line and a `NEEDS REVIEW` warning annotation on the run page; read them there
+      (`gh run view <id> --repo eve-cyno/plugins --log` holds the same lines). The classes decide the reading before the merge as
+      steps 4a and 4b say (4b recomputes them with the trusted `check.mjs review`); the job's colour says nothing about them. A red
+      `review` job: no merge until the error is understood and a new run is green.
       Both jobs print `base <B>, head <M>` (`gh run view <id> --repo eve-cyno/plugins --log | grep -m2 'base '`): `<B>` is the
       `main` they checked against, `<M>` GitHub's merge commit of `<B>` and `<H>`. Both jobs run the pull request's own
       `tools/check.mjs` and workflow file, so their green means something only when step 4a says `SCOPE ENTRIES-ONLY`.
