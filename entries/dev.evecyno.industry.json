@@ -13,6 +13,66 @@
   "source": "https://github.com/eve-cyno/eve-cyno-data",
   "versions": [
     {
+      "version": "0.4.4",
+      "released": "2026-12-19",
+      "changes": "Build or buy: the \"Prices: n of m read from the order book\" count no longer stops partway on a large project; it counts every price read for the plan, also after the order book read has aged.",
+      "engines": "^1.33",
+      "permissions": {
+        "characters": "all",
+        "esi": [
+          "esi-skills.read_skills.v1"
+        ],
+        "storage": {
+          "quotaMB": 20
+        },
+        "data": [
+          "market.hubs"
+        ],
+        "services": {
+          "assets.stock": "^1",
+          "assets.industry": "^1"
+        },
+        "optional": {
+          "esi": [
+            "esi-universe.read_structures.v1",
+            "esi-corporations.read_structures.v1",
+            "esi-assets.read_corporation_assets.v1",
+            "esi-markets.structure_markets.v1"
+          ],
+          "notifications": true
+        }
+      },
+      "url": "https://downloads.eve-cyno.dev/plugins/dev.evecyno.industry/0.4.4/dev.evecyno.industry-0.4.4.zip",
+      "sha256": "44130a5cfcdd76acac4f2a71f4f6096e0e04096be616c5fb5a940538d1ca09d3",
+      "size": 9342875,
+      "screenshots": [
+        {
+          "path": "shots/01-what.webp",
+          "caption": "Start a project by naming what you want to build, or paste a list.",
+          "width": 1272,
+          "height": 560,
+          "size": 26742,
+          "sha256": "73ac3792cc3858f4954e872867a867cc184491d02a9a258a1384f689c13cf8ac"
+        },
+        {
+          "path": "shots/02-build-or-buy.webp",
+          "caption": "Decide for each group whether to build it or buy it, with the cost and the days it adds.",
+          "width": 1272,
+          "height": 700,
+          "size": 55866,
+          "sha256": "f868616faa040fdaa2bad62b6bc7c960315824a10a15320de1a64a37b59c4741"
+        },
+        {
+          "path": "shots/03-materials.webp",
+          "caption": "See everything still to buy, priced from your market, and copy it as a multibuy.",
+          "width": 1260,
+          "height": 750,
+          "size": 44110,
+          "sha256": "4331dc977ee40647edceb40780f97872693ed5c9dadcbfc2491060a04cbf5b85"
+        }
+      ]
+    },
+    {
       "version": "0.4.3",
       "released": "2026-12-17",
       "changes": "Materials and Tree rows stack on a narrow window so item names stay readable; a long project name ends in an ellipsis and shows in full on hover. A project's Prices tab opens on its product. Split job groups are named by their first items. Plainer words: plan steps and bought items in the Tree, set-aside stock, character instead of pilot, Try again. Numbers use one digit grouping; ISK is short (1.23 B ISK) in tables, cards and totals, in full on the Prices page and on hover. A date in another year shows its year.",
