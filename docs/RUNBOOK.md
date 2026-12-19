@@ -677,8 +677,14 @@ eve-cyno/plugins --ref main -f target=test`, and the owner approves `mirror`. Th
    1. Read its head commit `<H>`: `gh pr view <n> --repo eve-cyno/plugins --json headRefOid --jq .headRefOid`.
    2. Find the newest `check.yml` run of `<H>`: `gh run list --repo eve-cyno/plugins --workflow check.yml --commit <H> --json
       databaseId,headSha,conclusion,createdAt`. Read the jobs, not the run's conclusion: `gh run view <id> --repo eve-cyno/plugins --json jobs --jq '.jobs[]|[.name,.conclusion]'`. The `checks` job
-      must be `success`, and the `review` job `success` or reviewed by the owner. The run's own conclusion is red whenever `review` exits 3
-      (a review class was named), so it cannot be the gate.
+      must be `success`, and so must the `review` job. A green `review` job does not mean that no class was named: it passes on
+      `NEEDS REVIEW <classes>` (check.mjs review exit 3) and fails only on an error or a refusal (`CHECKS FAILED`, a usage error).
+      The job summary is the authoritative place for the classes: its last line is the verdict, and every `FLAG` line is listed
+      above it. The run page also shows a `NEEDS REVIEW` notice annotation for the verdict and one warning per `FLAG` line, but
+      GitHub keeps only about 10 warning annotations per step, so on a pull request with many `FLAG` lines some are dropped there
+      (`gh run view <id> --repo eve-cyno/plugins --log` holds the same lines). The classes decide the reading before the merge as
+      steps 4a and 4b say (4b recomputes them with the trusted `check.mjs review`); the job's colour says nothing about them. A red
+      `review` job: no merge until the error is understood and a new run is green.
       Both jobs print `base <B>, head <M>` (`gh run view <id> --repo eve-cyno/plugins --log | grep -m2 'base '`): `<B>` is the
       `main` they checked against, `<M>` GitHub's merge commit of `<B>` and `<H>`. Both jobs run the pull request's own
       `tools/check.mjs` and workflow file, so their green means something only when step 4a says `SCOPE ENTRIES-ONLY`.
@@ -770,7 +776,8 @@ eve-cyno/plugins --ref main -f target=test`, and the owner approves `mirror`. Th
       `origin/main` (`<B>`); the scope is `ENTRIES-ONLY`, or `VENDOR-ONLY` on `<B>` itself with no desktop downgrade and a passing
       vendor check of `<H>`'s tree; no entry is removed, every changed entry is `firstParty` at `<H>` and at the merge base (and
       the same at `<B>`), `revoked.json` is unchanged, the version rules pass, `source` and `provenance` are unchanged, and a
-      first-party description keeps its disclaimer; the `checks` job of the newest check run succeeded on `<B>`; the review
+      first-party description keeps its disclaimer; the `checks` job of the newest check run succeeded on `<B>`, and the `review`
+      job of that run succeeded (a red, skipped or missing `review` job is an `OWNER MERGE` reason, `review job not green`); the review
       classes, recomputed by the trusted `check.mjs review` on the trees of `<B>` and `<H>`, are only `new`, `first-party`,
       `maintenance` (vendor-only) and `wasm` (with `--wasm-comments` and a `WASM-CHECK PASS` comment of the project account for
       each flagged version); and the owner's login and id are written nowhere in `<H>`. Its last line, and what the coordinator

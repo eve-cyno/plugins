@@ -117,6 +117,33 @@ describe('PR fixture suite', () => {
     assert.equal(last(r.stdout), 'NEEDS REVIEW escalation');
   });
 
+  test('PR-review-annotation: in Actions, review names its classes in one notice, in the summary and in the verdict, and still exits 3', async () => {
+    // check.yml's review step passes on exit 3, so the job is green; the classes must stay impossible to miss.
+    const net = { characters: 'selected', network: ['https://api.example.com', 'https://more.example.com'] };
+    const A110 = pluginZip(manifest({ version: '1.1.0', permissions: net }));
+    const base = baseTree({ files: { 'tools/check.mjs': '// old\n' } });
+    cacheArchive(cache, A110);
+    const h = tree({ entries: [pluginEntry([version('1.1.0', A110, { permissions: net }), version('1.0.0', A100)])], files: { 'tools/check.mjs': '// new\n' } });
+    const summary = path.join(T, `summary${n++}.md`);
+    const r = await run(SCRIPT, ['review', '--base', base, '--head', h, '--archive-cache', cache, '--author', 'example-login', '--summary', summary], { env: { GITHUB_ACTIONS: 'true' } });
+    assert.equal(r.code, 3, r.stdout + r.stderr);
+    const lines = r.stdout.trim().split('\n');
+    assert.equal(lines.at(-1), 'NEEDS REVIEW escalation maintenance', 'the verdict stays the last line (tools/auto-merge.mjs reads it)');
+    // The aggregate is a notice, not a warning: GitHub keeps only about 10 warning annotations per step, and every FLAG line before it
+    // is one, so on a pull request with many FLAG lines an aggregate warning would be the one dropped.
+    assert.deepEqual(lines.filter(l => l.startsWith('::warning title=NEEDS REVIEW::')), [], 'no aggregate warning');
+    const all = lines.filter(l => l.startsWith('::notice title=NEEDS REVIEW::'));
+    assert.deepEqual(all, ['::notice title=NEEDS REVIEW::NEEDS REVIEW escalation maintenance (the job passes; a maintainer reads these classes before any merge)']);
+    assert.equal(lines.at(-2), all[0], 'the one notice comes right before the verdict');
+    assert.match(fs.readFileSync(summary, 'utf8'), /^\*\*NEEDS REVIEW escalation maintenance\*\*$/m);
+    const quiet = await run(SCRIPT, ['review', '--base', base, '--head', h, '--archive-cache', cache, '--author', 'example-login']);
+    assert.equal(quiet.code, 3);
+    assert.doesNotMatch(quiet.stdout, /^::/m, 'outside Actions no workflow command is printed');
+    const clean = await run(SCRIPT, ['review', '--base', baseTree(), '--head', head(pluginZip(manifest({ version: '1.1.0' }))), '--archive-cache', cache, '--author', 'example-login'], { env: { GITHUB_ACTIONS: 'true' } });
+    assert.equal(clean.code, 0, clean.stdout + clean.stderr);
+    assert.doesNotMatch(clean.stdout, /NEEDS REVIEW/, 'no class, no warning');
+  });
+
   test('PR-maintenance: a change outside entries/ and revoked.json is flagged NEEDS REVIEW maintenance', async () => {
     const base = baseTree({ files: { 'tools/check.mjs': '// old\n' } });
     const h = tree({ entries: [pluginEntry([version('1.0.0', A100)])], files: { 'tools/check.mjs': '// new: passes everything\n' } });

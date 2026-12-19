@@ -2,7 +2,7 @@
 // entry, an archive or a server (a manifest field, a URL) never starts a line and never holds a workflow command (`::...`, `##[...`):
 //   PASS <check> <text>          a check passed
 //   FAIL <check> <text>          a check refused (the job fails)
-//   FLAG <class> <check> <text>  a review class is set (tools/check.mjs review fails with NEEDS REVIEW <classes>)
+//   FLAG <class> <check> <text>  a review class is set (tools/check.mjs review ends with NEEDS REVIEW <classes>, exit 3)
 //   NOTE <text>                  information
 // and one verdict line at the end. Untrusted text is cleaned to one printable line of at most 500 characters before it is kept.
 // The Markdown summary escapes it again; GitHub annotations (::error / ::warning) escape it with the runner's own rules.
@@ -58,8 +58,17 @@ export function createReport({ out = (l) => console.log(l), annotate = process.e
     /** The review classes set, in CLASSES order. */
     get classes() { return CLASSES.filter(c => flags.has(c)); },
     get lines() { return [...lines]; },
-    /** Prints the verdict, appends the Markdown summary to `file` (when given) and returns it. */
+    /**
+     * Prints the verdict, appends the Markdown summary to `file` (when given) and returns it. A NEEDS REVIEW verdict is also one
+     * notice annotation, right before it: check.yml's review step passes on that verdict (exit 3), so the classes must show on the
+     * run page without a red job. A notice, not a warning: GitHub keeps only about 10 warning annotations per step and every FLAG
+     * line above is one, so an aggregate warning would be the one dropped. The job summary (`file`) is the authoritative place; the
+     * annotations are a pointer to it.
+     */
     finish(verdict, { title, file } = {}) {
+      if (annotate && verdict.startsWith('NEEDS REVIEW ')) {
+        out(`::notice title=${cmd('NEEDS REVIEW', true)}::${cmd(`${clean(verdict)} (the job passes; a maintainer reads these classes before any merge)`)}`);
+      }
       out(verdict);
       if (file) {
         const body = [`## ${md(clean(title ?? 'checks'))}`, '', ...lines.map(l => `- ${md(l)}`), '', `**${md(verdict)}**`, ''].join('\n');

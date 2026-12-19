@@ -711,3 +711,49 @@ describe('C-WF8, C-WF10, C-WF12 a pinned if is compared as written: GitHub never
     test(`${rule} takes ${file} ${job}'s if as a |- block that holds exactly the pin`, () => assert.deepEqual(RULES[rule](mutant([{ file, job, from, to: `    if: |-\n      \${{ ${e} }}\n` }])), []));
   }
 });
+
+// check.yml review: check.mjs review exits 3 when it names a review class. That is the expected outcome of most pull requests the
+// project opens, so the step passes on 3 (the classes stay in the job summary and its annotations) and fails on anything else.
+// The step's own script runs here under GitHub's default shell for `run` (bash -e) and with --noprofile --norc -eo pipefail, with a
+// stub `node` first on PATH that records its arguments and exits with the code under test.
+describe('check.yml review step: exit 3 (review classes named) passes, every other failure fails', () => {
+  const steps = real.wf['check.yml'].doc.jobs.review.steps;
+  const step = steps.at(-1);
+  const runStep = (code, shell) => {
+    const t = tempDir();
+    const bin = path.join(t, 'bin');
+    fs.mkdirSync(bin);
+    fs.writeFileSync(path.join(bin, 'node'), `#!/bin/sh\nprintf '%s\\n' "$@" > "${t}/args"\nexit ${code}\n`, { mode: 0o755 });
+    fs.writeFileSync(path.join(t, 'step.sh'), step.run);
+    const r = spawnSync('bash', [...shell, path.join(t, 'step.sh')], {
+      cwd: t, encoding: 'utf8',
+      env: { PATH: `${bin}:/usr/bin:/bin`, RUNNER_TEMP: t, GITHUB_STEP_SUMMARY: path.join(t, 'summary'), PR_AUTHOR: 'example-login' },
+    });
+    return { status: r.status, out: r.stdout + r.stderr, args: fs.existsSync(path.join(t, 'args')) ? fs.readFileSync(path.join(t, 'args'), 'utf8').trim().split('\n') : [] };
+  };
+  const SHELLS = [['-e'], ['--noprofile', '--norc', '-eo', 'pipefail']];
+
+  test('the last step of job review runs check.mjs review with the base, the head, the author and the summary', () => {
+    assert.match(step.name, /^Name the review classes/);
+    assert.deepEqual(Object.keys(step).sort(), ['env', 'name', 'run']);
+    const r = runStep(0, SHELLS[0]);
+    assert.equal(r.args.length, 10, JSON.stringify(r.args));
+    assert.deepEqual([...r.args.slice(0, 3), ...r.args.slice(4, 9)], ['tools/check.mjs', 'review', '--base', '--head', '.', '--author', 'example-login', '--summary']);
+    assert.match(r.args[3], /\/base$/);
+    assert.match(r.args[9], /\/summary$/);
+  });
+  for (const shell of SHELLS) {
+    for (const code of [0, 3]) {
+      test(`bash ${shell.join(' ')}: check.mjs review exit ${code} passes the step`, () => {
+        const r = runStep(code, shell);
+        assert.equal(r.status, 0, r.out);
+      });
+    }
+    for (const code of [1, 2, 4, 127, 137]) {
+      test(`bash ${shell.join(' ')}: check.mjs review exit ${code} fails the step with that code`, () => {
+        const r = runStep(code, shell);
+        assert.equal(r.status, code, r.out);
+      });
+    }
+  }
+});
