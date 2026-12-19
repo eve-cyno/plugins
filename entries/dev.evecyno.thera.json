@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "id": "dev.evecyno.thera",
+  "type": "plugin",
+  "name": "Thera and Turnur connections",
+  "author": "EVE-Cyno",
+  "firstParty": true,
+  "summary": "The open wormhole connections from Thera and Turnur, with jumps from you.",
+  "description": "The open wormhole connections from Thera and Turnur that EvE-Scout scouts keep, read through the EVE-Cyno data service, with jumps from you and exit markers on the map.\n\nThe page lists every open connection with its exit system, wormhole class, ship size, remaining life and the number of jumps from your own system. Filter by hub, space and ship size, hide connections about to close, and sort the list. \"Show on map\" marks the exits into known space on the Map.\n\nPermissions and why: Characters (selected character), to pick the pilot whose location is used. ESI location (optional), to count jumps from where you are; the location stays on your computer. The EVE-Cyno Map service, to draw the exit markers. Network to data.eve-cyno.dev, to read the connection list (at most once every 5 minutes). Nothing else.\n\nPrivacy: your location is used only on your computer to count jumps and is never sent to the data service. The request carries only the hub and a limit.\n\nData credit: connection data comes from EvE-Scout (Signal Cartel).\n\nEVE Online and all related materials are the property of Fenris Creations. EVE-Cyno is not affiliated with Fenris Creations.",
+  "categories": [
+    "intel",
+    "tools"
+  ],
+  "source": null,
+  "versions": [
+    {
+      "version": "0.1.1",
+      "released": "2026-12-19",
+      "changes": "First public release. Lists the open Thera and Turnur connections with jumps from your own system. Filter by hub, space and ship size; sort; hide connections about to close. Show on map marks the exits into known space (needs Map 1.2 or newer). Works without a data key within the free limit; a message says when a key is needed. Follows your light or dark theme.",
+      "engines": "^1.28",
+      "permissions": {
+        "characters": "selected",
+        "services": {
+          "evecyno.map": "^1"
+        },
+        "network": [
+          "https://data.eve-cyno.dev"
+        ],
+        "optional": {
+          "esi": [
+            "esi-location.read_location.v1"
+          ]
+        }
+      },
+      "url": "https://downloads.eve-cyno.dev/plugins/dev.evecyno.thera/0.1.1/dev.evecyno.thera-0.1.1.zip",
+      "sha256": "8522db12c2be414611dde48c5b827adfda3626b5a6f2bba28736239086dfc985",
+      "size": 52476,
+      "screenshots": [
+        {
+          "path": "shots/01-jumps.webp",
+          "caption": "Every open Thera and Turnur connection, with the jumps from your own system.",
+          "width": 1280,
+          "height": 384,
+          "size": 32452,
+          "sha256": "03a9249c9b9a8003d5b3b111e16ecc5236c72668207487606ba468539e8fafbe"
+        },
+        {
+          "path": "shots/02-end-of-life.webp",
+          "caption": "Connections with under four hours left are marked, so you can skip the ones about to close.",
+          "width": 1280,
+          "height": 384,
+          "size": 36964,
+          "sha256": "4d2da513c2da9aadf57193c72d97d1e2bc24a2c93957899e0e889a4a9d5e372a"
+        },
+        {
+          "path": "shots/03-wormhole-exits.webp",
+          "caption": "Exits into wormhole space show their class; filter by hub, space and ship size.",
+          "width": 1280,
+          "height": 416,
+          "size": 36896,
+          "sha256": "0b680b777e828c939e4d8f05ac9ddd29d473c3e719beb4b5f8e6e24777140ca0"
+        },
+        {
+          "path": "shots/04-light.webp",
+          "caption": "Follows your theme, light or dark.",
+          "width": 1280,
+          "height": 384,
+          "size": 31272,
+          "sha256": "d80b64e7f3420edff4063ed989b8c51cc3f6ccbd4e3f529bb78afae33824e64d"
+        }
+      ]
+    }
+  ]
+}
