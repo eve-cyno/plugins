@@ -13,6 +13,46 @@
   "source": null,
   "versions": [
     {
+      "version": "0.3.2",
+      "released": "2026-12-19",
+      "changes": "ISK of 1,000 M and more now reads in billions (2.23 B instead of 2233.92 M) in the tiles, the rows and the ISK per hour figures; the higher-value marker compares what is shown. The CSV keeps whole ISK.",
+      "engines": "^1.4",
+      "permissions": {
+        "gameEvents": [
+          "mining"
+        ],
+        "files": true,
+        "storage": {
+          "quotaMB": 1
+        },
+        "network": [
+          "https://data.eve-cyno.dev"
+        ],
+        "characters": "all"
+      },
+      "url": "https://downloads.eve-cyno.dev/plugins/dev.evecyno.miningledger/0.3.2/dev.evecyno.miningledger-0.3.2.zip",
+      "sha256": "b7b1da6812d137cb11086c817cc4deacc6ee3a88db59a38ef62ad5efeec38eaf",
+      "size": 148585,
+      "screenshots": [
+        {
+          "path": "shots/01-session.webp",
+          "caption": "Mining Ledger totals your session: ISK, ore, volume and ISK per hour, for each pilot.",
+          "width": 820,
+          "height": 454,
+          "size": 24646,
+          "sha256": "000b3c08fa778403c55795c947feb9f16417fc6b301894d97694553f67c60231"
+        },
+        {
+          "path": "shots/02-ores.webp",
+          "caption": "Open a pilot to see the ore table: units, volume and ISK for each ore.",
+          "width": 820,
+          "height": 600,
+          "size": 39530,
+          "sha256": "7e60242db48954fc7473ffd8c66eb9c8e1b3f0023b16886ec092d6a57e140e4a"
+        }
+      ]
+    },
+    {
       "version": "0.3.1",
       "released": "2026-12-19",
       "changes": "An ore with no market price (Shining Loparite has no ESI average, for example) keeps its Reprocessed value: its minerals are valued, the remainder under one portion is left out and the value reads \"at least\". On the Jita basis a best sell above twice the ore's mineral value is ignored, so one far-off sell order no longer turns a hold into billions; the ore falls back to its average, or shows no ore price, and a note says so.",
