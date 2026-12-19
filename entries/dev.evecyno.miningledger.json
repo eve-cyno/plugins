@@ -13,6 +13,46 @@
   "source": null,
   "versions": [
     {
+      "version": "0.4.0",
+      "released": "2026-12-19",
+      "changes": "Ore, ice and gas are priced as their compressed form where that trades: compressing keeps the units, so one compressed unit is one mined unit, and raw moon ores barely trade while their compressed forms do (Shining Loparite now gets the Compressed Shining Loparite price). The raw price is the fallback. The Jita outlier guard applies to each form. The CSV gains a last column, price_form (compressed or ore). Gas with a compressed form (27 of 28 types) is priced the same way; selling compressed gas loses nothing.",
+      "engines": "^1.4",
+      "permissions": {
+        "gameEvents": [
+          "mining"
+        ],
+        "files": true,
+        "storage": {
+          "quotaMB": 1
+        },
+        "network": [
+          "https://data.eve-cyno.dev"
+        ],
+        "characters": "all"
+      },
+      "url": "https://downloads.eve-cyno.dev/plugins/dev.evecyno.miningledger/0.4.0/dev.evecyno.miningledger-0.4.0.zip",
+      "sha256": "a23cf2a06da81786a3b300292d8ad6066f32936f1a07e3a4648e7560b9b09a1a",
+      "size": 157292,
+      "screenshots": [
+        {
+          "path": "shots/01-session.webp",
+          "caption": "Mining Ledger totals your session: ISK, ore, volume and ISK per hour, for each pilot.",
+          "width": 820,
+          "height": 454,
+          "size": 24646,
+          "sha256": "000b3c08fa778403c55795c947feb9f16417fc6b301894d97694553f67c60231"
+        },
+        {
+          "path": "shots/02-ores.webp",
+          "caption": "Open a pilot to see the ore table: units, volume and ISK for each ore.",
+          "width": 820,
+          "height": 600,
+          "size": 39530,
+          "sha256": "7e60242db48954fc7473ffd8c66eb9c8e1b3f0023b16886ec092d6a57e140e4a"
+        }
+      ]
+    },
+    {
       "version": "0.3.2",
       "released": "2026-12-19",
       "changes": "ISK of 1,000 M and more now reads in billions (2.23 B instead of 2233.92 M) in the tiles, the rows and the ISK per hour figures; the higher-value marker compares what is shown. The CSV keeps whole ISK.",
