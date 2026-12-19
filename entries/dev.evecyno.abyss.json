@@ -13,6 +13,42 @@
   "source": null,
   "versions": [
     {
+      "version": "0.1.5",
+      "released": "2026-12-19",
+      "changes": "The hotkey chord check now refuses a bare F the way the app does, so an invalid chord no longer replaces a working one; F1 to F24 still work.",
+      "engines": "^1.29",
+      "permissions": {
+        "gameEvents": [
+          "combat",
+          "ewar",
+          "notice"
+        ],
+        "overlays": true,
+        "hotkeys": true
+      },
+      "url": "https://downloads.eve-cyno.dev/plugins/dev.evecyno.abyss/0.1.5/dev.evecyno.abyss-0.1.5.zip",
+      "sha256": "1a66f502554d0d9efbbf3898759641220fd99a0139ad1363cd46e24309be14ba",
+      "size": 210023,
+      "screenshots": [
+        {
+          "path": "shots/01-room-list.webp",
+          "caption": "The overlay lists the NPCs of your Abyssal room with counts and kill order.",
+          "width": 640,
+          "height": 400,
+          "size": 17856,
+          "sha256": "29a1b20211b22943ed4720f2518900fc7895ec8a5c8f73073cdcba147d2e7dcd"
+        },
+        {
+          "path": "shots/02-tier-weather.webp",
+          "caption": "Pick your tier and weather; the table shows what each weather does.",
+          "width": 760,
+          "height": 416,
+          "size": 27508,
+          "sha256": "0475cdb7a7f4e7906b486e9a36cf97e20600bd485f1514ec71cab029a927a5c7"
+        }
+      ]
+    },
+    {
       "version": "0.1.4",
       "released": "2026-12-17",
       "changes": "A new Abyss community section at the end of the plugin page names Gustav Mannfred, Abyssal Lurkers, Caldari Joans and Abyss Tracker, with their addresses to copy. EVE-Cyno is not affiliated with them.",
