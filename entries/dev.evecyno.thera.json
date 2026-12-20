@@ -6,13 +6,70 @@
   "author": "EVE-Cyno",
   "firstParty": true,
   "summary": "The open wormhole connections from Thera and Turnur, with jumps from you.",
-  "description": "The open wormhole connections from Thera and Turnur that EvE-Scout scouts keep, read through the EVE-Cyno data service, with jumps from you and exit markers on the map.\n\nThe page lists every open connection with its exit system, wormhole class, ship size, remaining life and the number of jumps from your own system. Filter by hub, space and ship size, hide connections about to close, and sort the list. \"Show on map\" marks the exits into known space on the Map.\n\nPermissions and why: Characters (selected character), to pick the pilot whose location is used. ESI location (optional), to count jumps from where you are; the location stays on your computer. The EVE-Cyno Map service, to draw the exit markers. Network to data.eve-cyno.dev, to read the connection list (at most once every 5 minutes). Nothing else.\n\nPrivacy: your location is used only on your computer to count jumps and is never sent to the data service. The request carries only the hub and a limit.\n\nData credit: connection data comes from EvE-Scout (Signal Cartel).\n\nEVE Online and all related materials are the property of Fenris Creations. EVE-Cyno is not affiliated with Fenris Creations.",
+  "description": "The open wormhole connections from Thera and Turnur that EvE-Scout scouts keep, read through the EVE-Cyno data service, with jumps from you and exit markers on the map.\n\nThe page lists every open connection with its exit system, wormhole class, ship size, remaining life and the number of jumps from your own system. Filter by hub, space and ship size, hide connections about to close, and sort the list. \"Show on map\" marks the exits into known space on the Map. The Map can also route through an open connection and offers it in one line when it saves jumps. It never sets a waypoint by itself.\n\nPermissions and why: Characters (selected character), to pick the pilot whose location is used. ESI location (optional), to count jumps from where you are; the location stays on your computer. The EVE-Cyno Map service, to draw the exit markers and to offer routes through open connections. Network to data.eve-cyno.dev, to read the connection list (at most once every 5 minutes). Nothing else.\n\nPrivacy: your location is used only on your computer to count jumps and is never sent to the data service. The request carries only the hub and a limit.\n\nData credit: connection data comes from EvE-Scout (Signal Cartel).\n\nEVE Online and all related materials are the property of Fenris Creations. EVE-Cyno is not affiliated with Fenris Creations.",
   "categories": [
     "intel",
     "tools"
   ],
   "source": null,
   "versions": [
+    {
+      "version": "0.2.0",
+      "released": "2026-12-21",
+      "changes": "Routes can go through Thera or Turnur. When a route through an open connection is shorter, the Map route panel offers it in one line: Show or Not now. It never sets a waypoint by itself. Connections appear as a source in the Map Layers menu. Four settings under Settings, Plugins: Propose routes, Minimum saving, Allow end of life, Ship size. Fits my ship now follows the Ship size setting. Needs EVE-Cyno 0.5.0 or newer.",
+      "engines": "^1.32",
+      "permissions": {
+        "characters": "selected",
+        "services": {
+          "evecyno.map": "^1"
+        },
+        "network": [
+          "https://data.eve-cyno.dev"
+        ],
+        "optional": {
+          "esi": [
+            "esi-location.read_location.v1"
+          ]
+        }
+      },
+      "url": "https://downloads.eve-cyno.dev/plugins/dev.evecyno.thera/0.2.0/dev.evecyno.thera-0.2.0.zip",
+      "sha256": "9bd7cee671d44c972a7dc0673eb957b26a0b2522f41385370c579f36a821fe83",
+      "size": 58788,
+      "screenshots": [
+        {
+          "path": "shots/01-jumps.webp",
+          "caption": "Every open Thera and Turnur connection, with the jumps from your own system.",
+          "width": 1280,
+          "height": 384,
+          "size": 32412,
+          "sha256": "1593f500c256aec90b1a6ff9ae28599e2d723df7807a162de0752c0ef7f0cf4c"
+        },
+        {
+          "path": "shots/02-end-of-life.webp",
+          "caption": "Connections with under four hours left are marked, so you can skip the ones about to close.",
+          "width": 1280,
+          "height": 384,
+          "size": 37388,
+          "sha256": "5cbecec15c637849349e0fdcafed75f32d48cdb3ee64e85a6bfa716dde9ed109"
+        },
+        {
+          "path": "shots/03-wormhole-exits.webp",
+          "caption": "Exits into wormhole space show their class; filter by hub, space and ship size.",
+          "width": 1280,
+          "height": 416,
+          "size": 36922,
+          "sha256": "a32089b41d20399a21f993dec31bba0eff04d9cdd648308d2d480e7939bf8140"
+        },
+        {
+          "path": "shots/04-light.webp",
+          "caption": "Follows your theme, light or dark.",
+          "width": 1280,
+          "height": 384,
+          "size": 31170,
+          "sha256": "49a2106748f284690067448c6a346073f586f6e65347df9bea77cb536d03650c"
+        }
+      ]
+    },
     {
       "version": "0.1.1",
       "released": "2026-12-19",
