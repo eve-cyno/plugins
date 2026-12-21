@@ -13,6 +13,66 @@
   "source": "https://github.com/eve-cyno/eve-cyno-data",
   "versions": [
     {
+      "version": "0.6.0",
+      "released": "2026-12-21",
+      "changes": "Each project has a longest job: 30 days by default, presets down to 1 day, or your own from 1 hour. Jobs are split to fit and spread over your characters by load. Hauling (a rate per m³ plus a fee), once set, is added to every bought price. Your home market is a price source beside Jita, and you can switch between Jita sell and buy, with Undo. Tech II items plan invention. Projects › Defaults sets prices, hauling and slots per pilot for new projects; a saved project changes its own in Assumptions. Projects saved by this version do not open in an older Industry.",
+      "engines": "^1.33",
+      "permissions": {
+        "characters": "all",
+        "esi": [
+          "esi-skills.read_skills.v1"
+        ],
+        "storage": {
+          "quotaMB": 20
+        },
+        "data": [
+          "market.hubs"
+        ],
+        "services": {
+          "assets.stock": "^1",
+          "assets.industry": "^1"
+        },
+        "optional": {
+          "esi": [
+            "esi-universe.read_structures.v1",
+            "esi-corporations.read_structures.v1",
+            "esi-assets.read_corporation_assets.v1",
+            "esi-markets.structure_markets.v1"
+          ],
+          "notifications": true
+        }
+      },
+      "url": "https://downloads.eve-cyno.dev/plugins/dev.evecyno.industry/0.6.0/dev.evecyno.industry-0.6.0.zip",
+      "sha256": "7bba57db19536bff1ddb8071e55d8d9e7faa9a8d854d55ce2123f66f57ca235b",
+      "size": 9624845,
+      "screenshots": [
+        {
+          "path": "shots/01-what.webp",
+          "caption": "Start a project by naming what you want to build, or paste a list.",
+          "width": 1272,
+          "height": 560,
+          "size": 26020,
+          "sha256": "f99e092301e2a2d42680d5d52d20122524308e7a98bead2c64c40c9631f615be"
+        },
+        {
+          "path": "shots/02-build-or-buy.webp",
+          "caption": "Set the longest job, prices, home market, hauling and slots for each project before you decide what to build or buy.",
+          "width": 1272,
+          "height": 700,
+          "size": 43176,
+          "sha256": "9dd5ebb4ae6597cdd7a1dbc01d11b2885c37b9eec77c48dd9a9e4e8b43f94324"
+        },
+        {
+          "path": "shots/03-materials.webp",
+          "caption": "See everything still to buy, priced from your market, and copy it as a multibuy.",
+          "width": 1260,
+          "height": 750,
+          "size": 39978,
+          "sha256": "ddae7df19c1637c9e3e064363c0f92b70d6e40b7c85223a6b334b99d2867522e"
+        }
+      ]
+    },
+    {
       "version": "0.5.0",
       "released": "2026-12-19",
       "changes": "A plan that cannot place a step says so: Where warns when none of your places can build a stage, Review names the blocked stage and why, keeps its parts planned, and does not create an empty project. Prices: Build or buy and Review show each item at Jita sell, Jita buy and your own market side by side; the plan is priced at Jita sell, and picking a market no longer plans again. The market can be picked on the Prices page before a product. Order books are reused for 15 minutes, so Review does not keep reading them. Assumed blueprints and blueprints outside your places each fold into one line with a list of names, and Review no longer shows internal engine notes or ids: a facility check names the facility.",
