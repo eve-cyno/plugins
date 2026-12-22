@@ -30,6 +30,7 @@
                 "logs": { "type": "array", "maxItems": 2, "items": { "enum": ["gamelogs", "chatlogs"] } },
                 "clipboard": { "type": "array", "maxItems": 1, "items": { "enum": ["read"] } },
                 "network": { "type": "array", "maxItems": 32, "items": { "type": "string", "maxLength": 255 } },
+                "localNetwork": { "type": "boolean" },
                 "overlays": { "type": "boolean" },
                 "hotkeys": { "type": "boolean" },
                 "windowThumbnails": { "type": "boolean" },
@@ -60,7 +61,8 @@
                         "esi": { "type": "array", "maxItems": 64, "items": { "type": "string", "maxLength": 100, "pattern": "^esi[-.][A-Za-z0-9_.:-]+$" } },
                         "network": { "type": "array", "maxItems": 32, "items": { "type": "string", "maxLength": 255 } },
                         "clipboard": { "type": "array", "maxItems": 1, "items": { "enum": ["read"] } },
-                        "notifications": { "type": "boolean" }
+                        "notifications": { "type": "boolean" },
+                        "localNetwork": { "type": "boolean" }
                     }
                 }
             }

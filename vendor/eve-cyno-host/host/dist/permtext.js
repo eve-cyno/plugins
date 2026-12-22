@@ -3,7 +3,7 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
     return (mod && mod.__esModule) ? mod : { "default": mod };
 };
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.NAME_CAP = exports.resetLine = exports.perCharacterNoteText = exports.perCharacterNoteTails = exports.NOTE_LEAD = exports.SAVED_CLAUSE_LEAD = exports.NAMES_FACT = exports.PER_CHARACTER_TEXT = exports.wasmLine = exports.backgroundLine = exports.readObject = void 0;
+exports.NAME_CAP = exports.resetLine = exports.perCharacterNoteText = exports.perCharacterNoteTails = exports.NOTE_LEAD = exports.SAVED_CLAUSE_LEAD = exports.NAMES_FACT = exports.PER_CHARACTER_TEXT = exports.wasmLine = exports.backgroundLine = exports.shownHost = exports.readObject = void 0;
 exports.scopeLabel = scopeLabel;
 exports.optionalLine = optionalLine;
 exports.permLines = permLines;
@@ -46,12 +46,17 @@ exports.readObject = readObject;
 const FAMILY_WORDS = {
     combat: 'damage, misses and repairs', ewar: 'warp disruption, jamming and energy drain', mining: 'mining', notice: 'jumps and docking',
 };
-const host = (origin) => { try {
-    return new URL(origin).host;
-}
-catch {
-    return origin;
-} };
+/** A declared origin as the host lists it: the host name, and `http://` in front of an http origin, which must not look like https (API 1.36.0). */
+const shownHost = (origin) => {
+    try {
+        const u = new URL(origin);
+        return u.protocol === 'http:' ? `http://${u.host}` : u.host;
+    }
+    catch {
+        return origin;
+    }
+};
+exports.shownHost = shownHost;
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 const lcFirst = (t) => t.charAt(0).toLowerCase() + t.slice(1);
 /** "A", "A and B", "A, B and C". */
@@ -95,9 +100,9 @@ function optionalLine(key, line) {
         };
     }
     if (key.startsWith('network:')) {
-        return { kind: 'network', title: `Contact ${host(key.slice('network:'.length))}`, detail: 'The plugin can send data to this server, and it sees what the plugin sends.', mono: [], optional: { key } };
+        return { kind: 'network', title: `Contact ${(0, exports.shownHost)(key.slice('network:'.length))}`, detail: 'The plugin can send data to this server, and it sees what the plugin sends.', mono: [], optional: { key } };
     }
-    return line === undefined ? null : { ...line, optional: { key } };
+    return line === undefined ? null : { ...line, optional: { key }, ...(Object.hasOwn(optional_1.STARTS_OFF, key) ? { startsOff: true } : {}) };
 }
 /**
  * The host's words for each group of the registry's per-character scopes (optional.ts perCharacterGroupOf): the detail of a marked optional row and the
@@ -174,7 +179,7 @@ const resetLine = (name, either = false, ifAllowed = false) => ({
 exports.resetLine = resetLine;
 /** Who the plugin can pass data to, by name, from the whole grant (`canSendOut` says whether; this says to whom). */
 function waysOut(whole, ctx) {
-    const names = whole.network.map(host);
+    const names = whole.network.map(exports.shownHost);
     for (const [iface, s] of Object.entries(whole.services))
         names.push(s.provider !== null ? ctx.providerNames(s.provider) : iface);
     if (whole.flags.ai)
@@ -225,14 +230,21 @@ function permLines(g, ctx) {
     if (g.network.length > 0) {
         out.push({
             kind: 'network', title: `Contact ${plural(g.network.length, 'server', 'servers')}`,
-            detail: g.network.length === 1 ? 'The plugin can send data to this server, and it sees what the plugin sends.' : 'The plugin can send data to these servers, and they see what it sends.', mono: g.network.map(host),
+            detail: g.network.length === 1 ? 'The plugin can send data to this server, and it sees what the plugin sends.' : 'The plugin can send data to these servers, and they see what it sends.', mono: g.network.map(exports.shownHost),
+        });
+    }
+    // API 1.36.0, after the servers it widens. Its item is optional wherever the manifest names it, so a prompt always draws it with a switch.
+    if (g.flags.localNetwork) {
+        out.push({
+            kind: 'localNetwork', title: 'Allow access to this computer and your local network',
+            detail: 'The plugin can reach the servers it names when they are on this computer or your local network, such as a router, a network drive or another program. EVE-Cyno\u2019s own services stay blocked.', mono: [],
         });
     }
     for (const [iface, s] of services) {
         const known = s.provider !== null && Object.hasOwn(ctx.providers, iface) && ctx.providers[iface].pluginId === s.provider;
         const other = s.provider !== null && !known && Object.hasOwn(ctx.providers, iface);
         const name = s.provider !== null ? ctx.providerNames(s.provider) : 'a plugin not installed yet';
-        const hosts = known ? ctx.providers[iface].hosts.map(host) : [];
+        const hosts = known ? ctx.providers[iface].hosts.map(exports.shownHost) : [];
         const detail = s.provider === null ? 'No installed plugin provides this service yet. Once one does, it sees what this plugin sends it.'
             : other ? `${name} was chosen; another plugin provides it now.`
                 : !known ? `${name} was chosen; it is not installed now. Whatever provides this service sees what this plugin sends it.`
@@ -339,6 +351,8 @@ function permTags(g) {
     if (g.clipboard.length > 0)
         out.push('clipboard');
     const f = g.flags;
+    if (f.localNetwork)
+        out.push('local network');
     if (f.windowThumbnails || f.windows)
         out.push('windows');
     if (f.overlays)

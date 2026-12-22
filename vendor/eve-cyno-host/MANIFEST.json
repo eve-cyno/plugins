@@ -2,10 +2,10 @@
   "schema": 1,
   "generator": "tools/vendor-host.mjs",
   "desktop": {
-    "commit": "b873798c7ba599bc740e5abc0eef6dbcdf390efb"
+    "commit": "9659e6eb297d921606aa6555b57057e370e9c54c"
   },
   "build": "npm --prefix host run build (product: no test key)",
-  "hostApi": "1.35.0",
+  "hostApi": "1.36.0",
   "dependencies": {
     "ajv": {
       "version": "8.20.0",
@@ -32,6 +32,7 @@
   "builtins": [
     "node:crypto",
     "node:fs",
+    "node:net",
     "node:os",
     "node:path",
     "node:zlib"
@@ -78,13 +79,13 @@
       "origin": "build"
     },
     "host/dist/firstpartyallow.js": {
-      "sha256": "47ea28af4ba2f1fffabd3aece1faaf210ba825449ee4e4ce071fefcfa0a05aa8",
-      "size": 3340,
+      "sha256": "899bdeac3e10cfb95b077d6a65c889f451c332823bd51f951712f277e1755c55",
+      "size": 3413,
       "origin": "build"
     },
     "host/dist/grants.js": {
-      "sha256": "a7a768b3d28b7eaa4f2b731c8377f8efe0eedfd71715ada851348af29b47b598",
-      "size": 72920,
+      "sha256": "69ea4b4c9e751adead775dac73490d83e3bcd790e46c7291a85c83d99bca47e3",
+      "size": 73735,
       "origin": "build"
     },
     "host/dist/hostguard.js": {
@@ -92,14 +93,19 @@
       "size": 15780,
       "origin": "build"
     },
+    "host/dist/ipclass.js": {
+      "sha256": "d0b94d7098422646bb8ce5850631446d3e847ccc93d12e01d68f8eb68ea729a9",
+      "size": 3865,
+      "origin": "build"
+    },
     "host/dist/loader.js": {
-      "sha256": "a03b2f6e384d26628480b5949023aeb345e53a5b602212d16b7666f6655f61e7",
-      "size": 71559,
+      "sha256": "a28d13767cbc477b8645946e2653ae4207a935e7a781fbf72bc7c65e0be1624e",
+      "size": 71599,
       "origin": "build"
     },
     "host/dist/manifest.js": {
-      "sha256": "2d01e0ccbb4dc215a3044a19dc313f606503cd70dd30b9a6fcb4dcbb977c9507",
-      "size": 40872,
+      "sha256": "91b93653deb321af5d70eca05fc73d3c86190b0924dd198983481f17586f07df",
+      "size": 45040,
       "origin": "build"
     },
     "host/dist/market/admit.js": {
@@ -108,8 +114,8 @@
       "origin": "build"
     },
     "host/dist/market/indexformat.js": {
-      "sha256": "f87f9a02f9799b48fddb99872e9606bab7be9288c368b3038fb24f85ca1b54eb",
-      "size": 31817,
+      "sha256": "a2b95b1ddf48acb47bae5345053577b757ee2d160c4df2457af245b0fa74d8e1",
+      "size": 32025,
       "origin": "build"
     },
     "host/dist/market/names.js": {
@@ -143,13 +149,13 @@
       "origin": "build"
     },
     "host/dist/optional.js": {
-      "sha256": "eac55a4e2a928e02b0ac0a18c9a5fc11acf578f94ccb7967283a0e79a93cd4e9",
-      "size": 7593,
+      "sha256": "a9f8376bac0098b4729b7794c46e90d04e121c80a2563bb3857af24f8db595f2",
+      "size": 8782,
       "origin": "build"
     },
     "host/dist/permtext.js": {
-      "sha256": "b651c0a3cf169b9d054bd87a235bc84c85649cdcd883c008b4875260cef63721",
-      "size": 26881,
+      "sha256": "bc2c0082348331079b7435d2618c1502be6d5ae4b6c6cdf921ea8d98fd287268",
+      "size": 27904,
       "origin": "build"
     },
     "host/dist/pregrant.js": {
@@ -168,8 +174,8 @@
       "origin": "build"
     },
     "host/dist/schemas/manifest.v1.json": {
-      "sha256": "b654f5dd6e89a1abc6d8e1a26908760925e5c819b27a275267c8bf6b8f69b26d",
-      "size": 7986,
+      "sha256": "bb6bc2b7e90e48328fa58d081e11b292474b08452c1f64a94e1d8c2926f14b18",
+      "size": 8104,
       "origin": "build"
     },
     "host/dist/schemas/scope-labels.json": {

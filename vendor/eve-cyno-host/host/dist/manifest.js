@@ -36,14 +36,17 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
     return (mod && mod.__esModule) ? mod : { "default": mod };
 };
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.HOST_ID_PREFIX = exports.isDisplayText = exports.WASM_API = exports.AI_NUMBER_API = exports.OPTIONAL_API = exports.SEMVER = exports.INTERFACE_ID = exports.isPluginId = exports.PLUGIN_ID_RE = exports.DEFAULT_STORAGE_MB = exports.MAX_MANIFEST_BYTES = exports.SHARED_HOSTS = exports.ACTIVATION = exports.HOST_API = void 0;
+exports.HOST_ID_PREFIX = exports.isDisplayText = exports.LOCAL_NETWORK_API = exports.WASM_API = exports.AI_NUMBER_API = exports.OPTIONAL_API = exports.SEMVER = exports.INTERFACE_ID = exports.isPluginId = exports.PLUGIN_ID_RE = exports.DEFAULT_STORAGE_MB = exports.MAX_MANIFEST_BYTES = exports.SHARED_HOSTS = exports.ACTIVATION = exports.HOST_API = void 0;
 exports.enginesMinAtLeast = enginesMinAtLeast;
 exports.optionalEnginesOk = optionalEnginesOk;
 exports.aiNumberApi = aiNumberApi;
 exports.wasmEnginesOk = wasmEnginesOk;
+exports.localNetworkEnginesOk = localNetworkEnginesOk;
+exports.writesLocalNetwork = writesLocalNetwork;
 exports.displayProblem = displayProblem;
 exports.newPluginAjv = newPluginAjv;
 exports.canonicalOrigin = canonicalOrigin;
+exports.networkOrigin = networkOrigin;
 exports.parsePermissions = parsePermissions;
 exports.parseManifest = parseManifest;
 exports.sameRegularFile = sameRegularFile;
@@ -54,12 +57,14 @@ exports.parseManifestJson = parseManifestJson;
 // any directory, partition or origin is created from it.
 const _2020_1 = __importDefault(require("ajv/dist/2020"));
 const fs = __importStar(require("node:fs"));
+const net = __importStar(require("node:net"));
 const semver = __importStar(require("semver"));
 const manifest_v1_json_1 = __importDefault(require("./schemas/manifest.v1.json"));
 const esi_scopes_json_1 = __importDefault(require("./schemas/esi-scopes.json"));
 const errors_1 = require("./errors");
 const dataallow_1 = require("./dataallow");
-exports.HOST_API = { version: '1.35.0', majors: [1] };
+const ipclass_1 = require("./ipclass");
+exports.HOST_API = { version: '1.36.0', majors: [1] };
 exports.ACTIVATION = ['onStartup', 'onCommand:', 'onService:'];
 exports.SHARED_HOSTS = [
     'discord.com', 'discordapp.com', 'hooks.slack.com', 'api.telegram.org', 'webhook.site', 'pastebin.com', 'gist.github.com', 'api.github.com',
@@ -86,7 +91,7 @@ const MAIN_PATH = /^[A-Za-z0-9._-]+(\/[A-Za-z0-9._-]+)*$/;
 const LDH_HOST = /^(?=.{1,253}$)[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$/;
 /**
  * Whether an engines range admits only hosts of plugin API `v` or later: its lowest version is at least `v` (a prerelease of `v` is below it). Not a range or
- * unreadable: false. The one rule behind every key or shape gated by an API version (optionalEnginesOk, aiNumberApi, wasmEnginesOk).
+ * unreadable: false. The one rule behind every key or shape gated by an API version (optionalEnginesOk, aiNumberApi, wasmEnginesOk, localNetworkEnginesOk).
  */
 function enginesMinAtLeast(range, v) {
     try {
@@ -118,6 +123,17 @@ exports.WASM_API = '1.30.0';
 /** Whether an engines range admits only hosts that know `wasm` (its lowest version is at least WASM_API, prereleases of it below). Not a range or unreadable: false. */
 function wasmEnginesOk(range) {
     return enginesMinAtLeast(range, exports.WASM_API);
+}
+/** The API version that added `localNetwork` to `permissions` and `permissions.optional`. */
+exports.LOCAL_NETWORK_API = '1.36.0';
+/** Whether an engines range admits only hosts that know `localNetwork` (its lowest version is at least LOCAL_NETWORK_API, prereleases of it below). Not a range or unreadable: false. */
+function localNetworkEnginesOk(range) {
+    return enginesMinAtLeast(range, exports.LOCAL_NETWORK_API);
+}
+/** Whether a raw `permissions` object that passed parsePermissions writes the key `localNetwork`, with either value, in either place: what an older host refuses. */
+function writesLocalNetwork(permissions) {
+    const optional = permissions.optional;
+    return Object.hasOwn(permissions, 'localNetwork') || (optional !== undefined && Object.hasOwn(optional, 'localNetwork'));
 }
 const bad = (msg) => (0, errors_1.coded)('bad_manifest', msg);
 // Display text shown in the consent prompt: trimmed, 1-60 characters, no control characters (so no newline, no bell).
@@ -237,6 +253,40 @@ function canonicalOrigin(s) {
     if (!LDH_HOST.test(h))
         throw bad(`network: not a plain DNS host name (${s})`);
     return `https://${u.host}`;
+}
+// One label of a host name (`nas`): a name only the local network can resolve.
+const LDH_LABEL = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/;
+/**
+ * An origin of `permissions.network` or `permissions.optional.network` in its canonical form. Without `local` it is canonicalOrigin. With it (the manifest has
+ * `localNetwork`) http is allowed too, and the host may be localhost, an IP literal that is not public, or a single-label name. A public host stays https with a DNS
+ * name: a public literal is refused here, and an http:// DNS name, which nobody can judge before it resolves, by the proxy when its answer is public (`public_http`).
+ */
+function networkOrigin(s, { local }) {
+    if (!local)
+        return canonicalOrigin(s);
+    if (typeof s !== 'string')
+        throw bad('network: not a string');
+    let u;
+    try {
+        u = new URL(s);
+    }
+    catch {
+        throw bad(`network: not a URL (${s})`);
+    }
+    if (u.protocol !== 'https:' && u.protocol !== 'http:')
+        throw bad(`network: only https and http origins are allowed (${s})`);
+    if (u.username || u.password)
+        throw bad(`network: userinfo is not allowed (${s})`);
+    if (u.pathname !== '/' || u.search || u.hash || s.includes('?') || s.includes('#'))
+        throw bad(`network: path, query and fragment are not allowed (${s})`);
+    const ip = u.hostname.replace(/^\[|\]$/g, '');
+    if (net.isIP(ip) !== 0) {
+        if ((0, ipclass_1.isGlobalUnicast)(ip) || (0, ipclass_1.isTeredo)(ip))
+            throw bad(`network: a public IP address is not allowed, only one of this computer or the local network (${s})`);
+    }
+    else if (!LDH_LABEL.test(u.hostname) && !LDH_HOST.test(u.hostname))
+        throw bad(`network: not a plain DNS host name (${s})`);
+    return `${u.protocol}//${u.host}`;
 }
 function checkMain(main, field = 'main') {
     if (!MAIN_PATH.test(main))
@@ -457,16 +507,23 @@ const validatePermissions = new _2020_1.default({ strict: true }).compile(manife
  * A manifest `permissions` object, validated and normalised exactly as parseManifest does it, so a marketplace listing's permissions
  * (market/indexformat.ts) compare with a manifest's: network origins canonical (lower case, no default port) and deduplicated, no
  * shared host; `esi` and game logs only with characters (`chatlogs` alone needs none: it reads the channels the user picks, not a character's data); registered ESI scopes only; the default storage quota filled in;
- * `optional` (API 1.17.0) by the same rules, with no item that the required part holds, and left out when it holds no item. The engines rule of `optional`
- * (optionalEnginesOk) is the caller's: parseManifest and the listing parser check it. Throws coded `bad_manifest` or `shared_host`.
+ * `optional` (API 1.17.0) by the same rules, with no item that the required part holds, and left out when it holds no item; `localNetwork` (API 1.36.0), in either
+ * place, opens both network lists to local hosts, needs a host in one of them, and is left out when false. The engines rules of `optional` and `localNetwork`
+ * (optionalEnginesOk, localNetworkEnginesOk) are the caller's: parseManifest and the listing parser check them. Throws coded `bad_manifest` or `shared_host`.
  */
 function parsePermissions(raw) {
     if (!validatePermissions(raw)) {
         throw bad((validatePermissions.errors ?? []).slice(0, 3).map(e => describe({ ...e, instancePath: `/permissions${e.instancePath}` })).join('; '));
     }
     const permissions = { ...raw };
+    const local = permissions.localNetwork === true || permissions.optional?.localNetwork === true;
+    if (local && !permissions.network?.length && !permissions.optional?.network?.length) {
+        throw bad('localNetwork: needs a host in permissions.network or permissions.optional.network');
+    }
+    if (permissions.localNetwork === false)
+        delete permissions.localNetwork;
     if (permissions.network) {
-        const origins = permissions.network.map(canonicalOrigin);
+        const origins = permissions.network.map(o => networkOrigin(o, { local }));
         for (const o of origins) {
             const host = new URL(o).hostname;
             if (exports.SHARED_HOSTS.some(s => host === s || host.endsWith('.' + s)))
@@ -488,7 +545,7 @@ function parsePermissions(raw) {
     }
     permissions.storage = { quotaMB: permissions.storage?.quotaMB ?? exports.DEFAULT_STORAGE_MB };
     if (permissions.optional !== undefined) {
-        const optional = parseOptional(permissions.optional, permissions);
+        const optional = parseOptional(permissions.optional, permissions, local);
         if (optional === null)
             delete permissions.optional;
         else
@@ -497,8 +554,8 @@ function parsePermissions(raw) {
     return permissions;
 }
 // `permissions.optional` (API 1.17.0) after the schema: each kind by the rules of its required list (origins canonical, no shared host; registered scopes only, and
-// only with characters), every list without repeats, and no item that the required part (`req`, already normalised) holds. null when no item is left.
-function parseOptional(o, req) {
+// only with characters), every list without repeats, and no item that the required part (`req`, already normalised) holds. `local`: localNetwork is in one of the two parts. null when no item is left.
+function parseOptional(o, req, local) {
     const out = {};
     if ((o.esi?.length ?? 0) > 0) {
         if ((req.characters ?? 'none') === 'none')
@@ -513,7 +570,7 @@ function parseOptional(o, req) {
         out.esi = esi;
     }
     if ((o.network?.length ?? 0) > 0) {
-        const origins = [...new Set(o.network.map(canonicalOrigin))];
+        const origins = [...new Set(o.network.map(s => networkOrigin(s, { local })))];
         for (const origin of origins) {
             const host = new URL(origin).hostname;
             if (exports.SHARED_HOSTS.some(s => host === s || host.endsWith('.' + s)))
@@ -532,6 +589,11 @@ function parseOptional(o, req) {
         if (req.notifications === true)
             throw bad('permissions.optional.notifications: also in permissions.notifications');
         out.notifications = true;
+    }
+    if (o.localNetwork === true) {
+        if (req.localNetwork === true)
+            throw bad('permissions.optional.localNetwork: also in permissions.localNetwork');
+        out.localNetwork = true;
     }
     return Object.keys(out).length > 0 ? out : null;
 }
@@ -624,6 +686,10 @@ function parseInner(raw) {
     // API 1.30.0: the same rule for `wasm`, with either value: a host below 1.30.0 refuses the key (schema), so the range must leave every such host out.
     if (Object.hasOwn(m, 'wasm') && !wasmEnginesOk(range)) {
         throw bad(`wasm needs engines.eve-cyno-api with a lowest version of at least ${exports.WASM_API}, such as ^${exports.WASM_API.split('.').slice(0, 2).join('.')} (${range})`);
+    }
+    // API 1.36.0: the same rule for `localNetwork`, in permissions or permissions.optional, with either value.
+    if (writesLocalNetwork(m.permissions ?? {}) && !localNetworkEnginesOk(range)) {
+        throw bad(`localNetwork needs engines.eve-cyno-api with a lowest version of at least ${exports.LOCAL_NETWORK_API}, such as ^${exports.LOCAL_NETWORK_API.split('.').slice(0, 2).join('.')} (${range})`);
     }
     if (!semver.satisfies(exports.HOST_API.version, range))
         throw (0, errors_1.coded)('incompatible_api', `engines.eve-cyno-api: ${range} does not include host API ${exports.HOST_API.version}`);

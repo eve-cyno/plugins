@@ -996,7 +996,7 @@ class PluginRegistry {
     } }
     /**
      * Owner rulings Q1 = A1, Q2 = P1 (2026-11-20): whether the registered plugin is the official first-party install of an id on FIRST_PARTY_ALLOWLIST
-     * (firstpartyallow.ts). It counts for `chatlogs` and `chat` (HT-M1), the `data` condition and the `firstParty` mark of the service attestation (API 1.32.0), never as built-in. The ids are Intel and Industry. The entry's verdict (firstPartyOf),
+     * (firstpartyallow.ts). It counts for `chatlogs` and `chat` (HT-M1), the `data` condition and the `firstParty` mark of the service attestation (API 1.32.0), never as built-in. The ids are those on that list (Intel, Industry and Thera). The entry's verdict (firstPartyOf),
      * so every read of one entry answers alike: the start's grant, Revoke and Allow, the dispatcher, the chat rule of every batch, the page's namespaces and the service attestation.
      */
     firstPartyExempt(id) { return this.entries.get(id)?.firstPartyExempt === true; }
@@ -1312,7 +1312,7 @@ class PluginRegistry {
         let proxy;
         let proxyPort = null;
         if (eg.mode === 'allow' || eg.mode === 'deny') {
-            proxy = this.deps.proxyFactory(e.id, eg.mode, granted);
+            proxy = this.deps.proxyFactory(e.id, eg.mode, granted, e.manifest);
             for (const w of eg.watches)
                 proxy.watch(w);
             try {

@@ -11,7 +11,7 @@ export interface HostError {
     retryAt?: number;
 }
 /** A capability a plugin can test for in `host.capabilities().features`. */
-export type Feature = 'characters' | 'esi' | 'logs' | 'storage' | 'commands' | 'settings' | 'status' | 'tile' | 'services' | 'notifications' | 'clipboard' | 'windows' | 'overlays' | 'thumbnails' | 'hotkeys' | 'theme' | 'ai' | 'account' | 'files' | 'gamelog' | 'data' | 'dataapi' | 'chat' | 'db' | 'fit' | 'permissions' | 'window';
+export type Feature = 'characters' | 'esi' | 'logs' | 'storage' | 'commands' | 'settings' | 'status' | 'tile' | 'services' | 'notifications' | 'clipboard' | 'windows' | 'overlays' | 'thumbnails' | 'hotkeys' | 'theme' | 'ai' | 'account' | 'files' | 'gamelog' | 'data' | 'dataapi' | 'chat' | 'db' | 'fit' | 'permissions' | 'window' | 'images';
 /** A property of `eveCyno`: every feature, plus `host` which is always there. */
 export type Namespace = 'host' | Feature;
 export interface Capabilities {
@@ -38,8 +38,13 @@ export interface EsiGetParams {
      * `/markets/structures/{structure_id}`, and, on the public route `/markets/{region_id}/orders`, `type_id` (a whole number from 1 to 2147483647) and `page`. `type_id` is required there: a call to that route with no
      * query, or without `type_id`, is `bad_params`, and the broker adds `order_type=all` itself. A 403 on `/markets/structures/{structure_id}` (the character cannot see that market) is a normal answer: it stays out of
      * the 30-error pause and counts in the same window as the 403s on `/universe/structures/{structure_id}`, 20 in 60 seconds, then `rate_limited`.
+     * API 1.34.0 (`^1.34`; an older host answers `bad_params`): the only string values, `search` and `categories` on
+     * `/characters/{character_id}/search`, both required there and no other key. `search` is 3 to 100 characters (code points, not UTF-16 units) with no control or format character,
+     * no line or paragraph separator, no unpaired surrogate and no leading or trailing space; `categories` is `structure` (a comma-separated list of the closed set, each once). The
+     * value is sent escaped as one query value, so `&`, `=` or `#` in it stay part of the term. A string on any other key or route is `bad_params`.
+     * `page` on `/corporations/{corporation_id}/structures` is documented from 1.34.0; only a host whose cynod predates the key answers `bad_params`.
      */
-    query?: Record<string, number | boolean>;
+    query?: Record<string, number | boolean | string>;
 }
 export interface EsiResult {
     status: number;
@@ -115,7 +120,28 @@ export interface HostNamespace {
     openLink(params: {
         url: string;
     }): Promise<true>;
+    /**
+     * Why the host refused your last request to `origin` (1.36.0, `^1.36`), or `null` when it did not, or has no answer: a page sees only a failed `fetch`.
+     * `origin` is one your manifest names in `network` or `optional.network`, exactly as `new URL(url).origin` gives it; any other is `bad_params`.
+     * Needs no permission. `unavailable` when the host cannot tell.
+     */
+    networkDenial(params: {
+        origin: string;
+    }): Promise<{
+        reason: NetworkDenialReason;
+    } | null>;
 }
+/**
+ * Why the host refused a request (1.36.0):
+ * `not_declared`: the plugin may not reach this origin now, for example because it is an optional host the user has not allowed;
+ * `not_granted`: the address is on this computer or the local network, and the user has not allowed `localNetwork`;
+ * `blocked_private_address`: the same address, and the manifest has no `localNetwork`;
+ * `app_listener`: the address is one of EVE-Cyno's own services, which stay blocked with `localNetwork` too;
+ * `public_http`: an `http://` host has a public address, and only `https://` may reach the internet;
+ * `unresolvable`: the host name has no address;
+ * `busy`: too many requests at once, try again later.
+ */
+export type NetworkDenialReason = 'not_declared' | 'not_granted' | 'blocked_private_address' | 'app_listener' | 'public_http' | 'unresolvable' | 'busy';
 /** A named set of characters the user made in the host. Member ids only: no character names. */
 export interface CharacterGroup {
     id: string;
@@ -401,16 +427,35 @@ export interface ServicesNamespace {
      * keyed by interface and method, so two interfaces may both have a method `get`. A call that arrives before its handler is
      * registered waits up to 2 s for it, then fails with `not_found`. `consumer` is the id
      * of the calling plugin, attested by the host. `ctx` is attested by the host too: `characterIds` are the characters the consumer may see
-     * (its grant cut by the vault; empty when it has none) and `builtIn` says whether the consumer is a bundled plugin. A thrown (or rejected) `{ code, message }` reaches the caller only when `code`
+     * (its grant cut by the vault; empty when it has none) and `builtIn` says whether the consumer is a bundled plugin. `firstParty` (1.32.0) says whether the
+     * consumer is the official first-party install of an id on the host's first-party list. It is false for a built-in; a provider that accepts either checks both. `canSendOut` and `egress` (1.33.0) name
+     * the consumer's declared ways out of the app, relative to this provider. A thrown (or rejected) `{ code, message }` reaches the caller only when `code`
      * is `bad_params`, `not_found`, `unavailable` or `internal` (any other code becomes `internal`); the message is cut at 200
      * characters. The return value must be JSON that matches the method's `result` schema.
      */
     handle(iface: string, method: string, handler: (params: unknown, consumer: string, ctx: ServiceCallContext) => unknown | Promise<unknown>): void;
 }
+/** 1.33.0. One way a service consumer could send data out of the app (ServiceCallContext.egress). */
+export type EgressPath = 'account' | 'ai' | 'network' | 'provides' | 'services';
 /** What the host attests about the consumer of a service call (H14). */
 export interface ServiceCallContext {
     characterIds: number[];
     builtIn: boolean;
+    /** 1.32.0. The host's verdict that the consumer is the official first-party install of an id on its first-party list; false for a built-in. */
+    firstParty: boolean;
+    /**
+     * 1.33.0. Whether the consumer could send what it gets out of the app: true when `egress` names any path. Read from the consumer's declared manifest
+     * (required and optional permissions alike, never from what the user granted), relative to this provider. Fail closed: when the host cannot attest it,
+     * the context says true with every path, never false.
+     */
+    readonly canSendOut: boolean;
+    /**
+     * 1.33.0. The consumer's declared ways out, sorted and without duplicates. `network` (an origin), `ai`, `account`, `provides` (it contributes
+     * services of its own, which other plugins may call), `services` (it consumes an interface another provider serves; an interface this provider serves
+     * itself does not count). Empty when it has none. Deliberately not paths: in-game chat, ESI fitting writes (the user confirms each one on a prompt), the
+     * clipboard and files (user-driven and local).
+     */
+    readonly egress: readonly EgressPath[];
     /**
      * 1.23.0. A gesture grant from the consumer's act (ServiceCallParams.gesture). Spend it as AiChatRequest.gesture. It pays for at most the provider's turns per ask
      * (AiLimits.turnsPerAsk: a whole number from 1 to 30, set in Settings > AI; 12 by default) on a provider that needs a user act (Claude Code), one at a time, within 15 minutes,
@@ -835,7 +880,8 @@ export interface NotificationsNamespace {
 }
 /**
  * Optional permission items (1.17.0): the manifest's `permissions.optional`, or a part of it. `esi`: ESI scopes; `network`: https origins in their
- * canonical form (lower case, no default port, no path); `clipboard`: clipboard read; `notifications`: showing notifications. A kind with no item is
+ * canonical form (lower case, no default port, no path), and with `localNetwork` local ones, http too; `clipboard`: clipboard read; `notifications`: showing notifications;
+ * `localNetwork` (1.36.0): reaching the manifest's hosts on this computer and the local network. A kind with no item is
  * left out.
  */
 export interface OptionalSet {
@@ -847,6 +893,8 @@ export interface OptionalSet {
      * `false` lists no item.
      */
     notifications?: boolean;
+    /** 1.36.0, `^1.36`. `true` only, as `notifications`. */
+    localNetwork?: boolean;
 }
 /**
  * Present when the manifest lists optional items in `permissions.optional` (1.17.0, `^1.17`; such a manifest must ask for `^1.17` or a range whose
@@ -991,10 +1039,14 @@ export interface WindowNamespace {
      */
     onClosed(handler: () => void): void;
 }
-/** Event families a plugin can ask for (1.2.0). `combat`: damage, misses, repairs; `ewar`: warp disruption, jams, neuts, nos; `mining`: yields, residue, stops; `notice`: `Jump`, `Dock`, `Undock` markers only. */
+/** Event families a plugin can ask for (1.2.0). `combat`: damage, misses, repairs; `ewar`: warp disruption, jams, neuts, nos; `mining`: yields, residue, compression (1.35.0), stops; `notice`: `Jump`, `Dock`, `Undock` markers only. */
 export type GameEventFamily = 'combat' | 'ewar' | 'mining' | 'notice';
-/** What one game event is. `Notice` is the `notice` family; the `Mining*` kinds are `mining`; `Ewar`, `Neut*` and `Nos*` are `ewar`; the rest is `combat`. */
-export type GameEventKind = 'DamageIn' | 'DamageOut' | 'MissIn' | 'MissOut' | 'RepIn' | 'RepOut' | 'NeutIn' | 'NeutOut' | 'NosIn' | 'NosOut' | 'Ewar' | 'MiningYield' | 'MiningResidue' | 'MiningStop' | 'Notice';
+/**
+ * What one game event is. `Notice` is the `notice` family; the `Mining*` kinds are `mining`; `Ewar`, `Neut*` and `Nos*` are `ewar`; the rest is `combat`.
+ * `MiningCompress` (API 1.35.0, `^1.35`): the character compressed ore in space; `ore` is the raw ore's name and `amount` the number of compressed units
+ * made. A host before 1.35.0 never sends it.
+ */
+export type GameEventKind = 'DamageIn' | 'DamageOut' | 'MissIn' | 'MissOut' | 'RepIn' | 'RepOut' | 'NeutIn' | 'NeutOut' | 'NosIn' | 'NosOut' | 'Ewar' | 'MiningYield' | 'MiningResidue' | 'MiningCompress' | 'MiningStop' | 'Notice';
 /**
  * One typed event parsed from a character's game log (1.2.0). Raw log text, unknown lines, system and station names are never delivered.
  * English client logs only: other languages parse to nothing (see `GamelogCharacter.parsedShare`).
@@ -1009,7 +1061,7 @@ export interface GameEvent {
     /** When the host received the line, ms since epoch (for a replayed event, when the replay started). */
     rx: number;
     kind: GameEventKind;
-    /** HP, GJ or units, by kind. */
+    /** HP, GJ or units, by kind (`MiningCompress`: compressed units made). */
     amount?: number;
     resource?: 'armor' | 'shield' | 'hull' | 'structure' | 'capacitor';
     /**
@@ -1023,6 +1075,7 @@ export interface GameEvent {
     entityRef?: number;
     weapon?: string;
     quality?: string;
+    /** The ore's name as the log writes it (`MiningYield`; `MiningCompress`: the raw ore that was compressed). */
     ore?: string;
     crit?: boolean;
     stop?: 'HoldFull' | 'AsteroidDepleted' | 'TargetLost';
@@ -1513,11 +1566,25 @@ export interface FitEsiBody {
     }>;
 }
 export type FitSearchCategory = 'ship' | 'module' | 'charge' | 'drone' | 'implant' | 'subsystem';
-/** Damage splits for `options.damagePattern` (1.16.0); `uniform` is the default. A later minor may add presets. */
-export type FitDamagePatternId = 'uniform' | 'em' | 'thermal' | 'kinetic' | 'explosive';
+/**
+ * Damage splits for `options.damagePattern` (1.16.0); `uniform` is the default. A later minor may add presets.
+ * 1.31.0: 24 more ids, 29 in all, in four categories. General: `uniform`, `em`, `thermal`, `kinetic` and `explosive` (the five generic ids). PvE: the NPC faction presets `angel`, `blood`, `guristas`, `sansha`, `serpentis` and `rogueDrones`, the split of the damage a faction's ships deal, derived from the SDE. Abyss: the same for the NPC factions of Abyssal Deadspace (`abyssTriglavian`, `abyssDrifters`, `abyssSleepers`, `abyssRogueDrones`, `abyssOvermind`, `abyssSansha`, `abyssAngel`, `abyssConcord` and `abyssEdencom`). PvP: the damage split of one named L charge, from the SDE (lasers, hybrids, projectiles and disintegrators; missiles and drones use the pure types): `pvpMultifrequency`, `pvpScorch`, `pvpAntimatter`, `pvpVoid`, `pvpEmp`, `pvpPhasedPlasma`, `pvpFusion`, `pvpBarrage` and `pvpBaryon`. Like the generic ids, all of them change the EHP figure only. A host or engine below 1.31.0 answers `bad_params` at `options.damagePattern` for an id it does not know.
+ */
+export type FitDamagePatternId = 'uniform' | 'em' | 'thermal' | 'kinetic' | 'explosive' | 'angel' | 'blood' | 'guristas' | 'sansha' | 'serpentis' | 'rogueDrones' | 'abyssTriglavian' | 'abyssDrifters' | 'abyssSleepers' | 'abyssRogueDrones' | 'abyssOvermind' | 'abyssSansha' | 'abyssAngel' | 'abyssConcord' | 'abyssEdencom' | 'pvpMultifrequency' | 'pvpScorch' | 'pvpAntimatter' | 'pvpVoid' | 'pvpEmp' | 'pvpPhasedPlasma' | 'pvpFusion' | 'pvpBarrage' | 'pvpBaryon';
+/**
+ * Incoming damage split for the EHP figure, `options.damageWeights` (1.31.0). The four numbers are any non-negative finite numbers; the engine normalises them by their sum, so `{ em: 1, thermal: 1, kinetic: 0, explosive: 0 }` is half EM and half thermal. A sum of 0 is `bad_params` at `options.damageWeights`, as is a negative number (at `options.damageWeights.<type>`) and giving both `damagePattern` and `damageWeights` (at `options.damageWeights`). Like `damagePattern` it changes the EHP figure only.
+ */
+export interface FitDamageWeights {
+    em: number;
+    thermal: number;
+    kinetic: number;
+    explosive: number;
+}
+/** `damageWeights` (1.31.0) is the custom form of `damagePattern`: give one of the two, never both. */
 export interface FitEvaluateOptions {
     defaultAmmo?: boolean;
     damagePattern?: FitDamagePatternId;
+    damageWeights?: FitDamageWeights;
 }
 /** The skills a type needs: `direct` its own list, `all` the closure with the prerequisites (direct first, each skill once at the highest level any path needs). */
 export interface FitSkillReq {
@@ -2224,7 +2291,34 @@ export interface EveCyno {
     fit?: FitNamespace;
     /** 1.17.0: present when the manifest has `permissions.optional`. */
     permissions?: PermissionsNamespace;
+    /**
+     * 1.34.0: every plugin, no permission; absent on a host before API 1.34.0, so a plugin whose engines range starts lower tests for it:
+     * `typeof eveCyno.images?.typeIcon === 'function'`, and draws no picture when it is not.
+     */
+    images?: ImagesNamespace;
     account?: Reserved;
+}
+/** Which picture of a type `images.typeIcon` gives (1.34.0): `icon` the item's icon, `bp` a blueprint original's, `bpc` a blueprint copy's. */
+export type TypeIconVariant = 'icon' | 'bp' | 'bpc';
+/** The params of `images.typeIcon` (1.34.0). */
+export interface TypeIconParams {
+    typeId: number;
+    /** Default `icon`. */
+    variant?: TypeIconVariant;
+    /** Default 64. */
+    size?: 32 | 64;
+}
+/** Item pictures by type id (API 1.34.0, `^1.34`). Every plugin, no permission; absent on a host before 1.34.0. */
+export interface ImagesNamespace {
+    /**
+     * The picture of a type as a `data:image/png;base64,` or `data:image/jpeg;base64,` URL, or `null` when the host has none to give: a type id that is not
+     * a published type of the host's type data, the user's "Item images" setting off with no picture saved, offline, a 404, a picture over 64 KiB or not an
+     * image, or this plugin's share of fetches spent (64, refilled at 8 per second). A non-integer `typeId`, a `variant` other than `icon`, `bp` or `bpc` or
+     * a `size` other than 32 or 64 is `bad_params`; the host's dispatcher can also reject any call, this one included, with `rate_limited`. The host alone fetches from images.evetech.net (at most 4 at once) and keeps each
+     * picture for 30 days; a 404 is not asked again for 24 hours, another failure for 60 seconds. With "Item images" off the host makes no request and still
+     * serves the pictures it saved. The plugin needs no `network`, and the call tells the image server nothing about the plugin.
+     */
+    typeIcon(params: TypeIconParams): Promise<string | null>;
 }
 /** The host-provided `eveCyno` global of the current plugin page. */
 export declare function getEveCyno(): EveCyno;

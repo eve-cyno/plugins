@@ -22,8 +22,8 @@
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.FIRST_PARTY_ALLOWLIST = void 0;
 exports.isFirstPartyExempt = isFirstPartyExempt;
-/** The ids the exemption can apply to. Nothing else, ever, without an owner ruling. Industry: spec 2026-12-02 §9.4, owner R1 2026-12-02. */
-exports.FIRST_PARTY_ALLOWLIST = new Set(['dev.evecyno.intel', 'dev.evecyno.industry']);
+/** The ids the exemption can apply to. Nothing else, ever, without an owner ruling. Industry: spec 2026-12-02 §9.4, owner R1 2026-12-02. Thera: SCOUT M4-6 plan, owner ruling Q8 2026-12-19. */
+exports.FIRST_PARTY_ALLOWLIST = new Set(['dev.evecyno.intel', 'dev.evecyno.industry', 'dev.evecyno.thera']);
 /** True only for an id on FIRST_PARTY_ALLOWLIST whose origin is `market`, the official index and first-party. `origin` is read only for a listed id. */
 function isFirstPartyExempt(id, origin) {
     if (typeof id !== 'string' || !exports.FIRST_PARTY_ALLOWLIST.has(id))

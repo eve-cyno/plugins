@@ -36,9 +36,9 @@ const errors_1 = require("./errors");
 const optional_1 = require("./optional");
 const firstpartyallow_1 = require("./firstpartyallow");
 const RANK = { none: 0, selected: 1, all: 2 };
-const FLAG_KEYS = ['overlays', 'hotkeys', 'windowThumbnails', 'windows', 'notifications', 'ai', 'account', 'files', 'fit'];
-// Flags added after a record could already be on disk (API 1.1.0: `files`; API 1.7.0: `windows`; API 1.14.0: `fit`): a record without the key was written before it and granted none.
-const LATER_FLAGS = new Set(['files', 'windows', 'fit']);
+const FLAG_KEYS = ['overlays', 'hotkeys', 'windowThumbnails', 'windows', 'notifications', 'ai', 'account', 'files', 'fit', 'localNetwork'];
+// Flags added after a record could already be on disk (API 1.1.0: `files`; API 1.7.0: `windows`; API 1.14.0: `fit`; API 1.36.0: `localNetwork`): a record without the key was written before it and granted none.
+const LATER_FLAGS = new Set(['files', 'windows', 'fit', 'localNetwork']);
 /** The game-event families of API 1.2.0, in the order the consent text and the Privacy row list them. */
 exports.GAME_EVENT_FAMILIES = ['combat', 'ewar', 'mining', 'notice'];
 /** `g` without the pre-grant kinds `kinds` (a copy; nothing else changes). */
@@ -191,7 +191,7 @@ const DENY_KEEPS = ['characters', 'esi', 'network', 'ai', 'gamelogs', 'services'
 const ordered = (kinds) => { const s = new Set(kinds); return exports.REVOKE_KINDS.filter(k => s.has(k)); };
 const emptyGranted = () => ({
     characters: 'none', selected: [], esi: [], logs: [], clipboard: [], network: [], gameEvents: [],
-    flags: { overlays: false, hotkeys: false, windowThumbnails: false, windows: false, notifications: false, ai: false, account: false, files: false, fit: false },
+    flags: { overlays: false, hotkeys: false, windowThumbnails: false, windows: false, notifications: false, ai: false, account: false, files: false, fit: false, localNetwork: false },
     storageMB: 0, databaseMB: 0, services: {},
 });
 exports.emptyGranted = emptyGranted;
@@ -215,6 +215,7 @@ function requested(m, builtIn = false, firstPartyExempt = false) {
         flags: {
             overlays: !!p.overlays, hotkeys: !!p.hotkeys, windowThumbnails: !!p.windowThumbnails, windows: !!p.windows,
             notifications: !!p.notifications, ai: !!p.ai, account: !!p.account, files: !!p.files, fit: !!p.fit,
+            localNetwork: false, // never required, wherever the manifest names it: an optional item (optionalOf)
         },
         storageMB: p.storage?.quotaMB ?? 0, databaseMB: builtIn ? p.database?.quotaMB ?? 0 : 0, services,
     };
@@ -242,6 +243,7 @@ function itemsIn(g, s) {
     return (0, optional_1.cleanOptional)({
         esi: (c.esi ?? []).filter(x => g.esi.includes(x)), network: (c.network ?? []).filter(x => g.network.includes(x)),
         clipboard: (c.clipboard ?? []).filter(x => g.clipboard.includes(x)), notifications: c.notifications === true && g.flags.notifications,
+        localNetwork: c.localNetwork === true && g.flags.localNetwork,
     });
 }
 /** `g` plus the items of `s` (a copy; nothing else changes). */
@@ -252,6 +254,8 @@ function withItems(g, s) {
     o.clipboard.push(...minus(c.clipboard ?? [], o.clipboard));
     if (c.notifications)
         o.flags.notifications = true;
+    if (c.localNetwork)
+        o.flags.localNetwork = true;
     return o;
 }
 /** `g` without the items of `s` (a copy; nothing else changes). */
@@ -262,6 +266,8 @@ function withoutItems(g, s) {
     o.clipboard = minus(o.clipboard, c.clipboard ?? []);
     if (c.notifications)
         o.flags.notifications = false;
+    if (c.localNetwork)
+        o.flags.localNetwork = false;
     return o;
 }
 // Only what req asks for beyond current. An empty result means req is covered.
@@ -619,11 +625,14 @@ function narrowedKeep(old, next) {
 // S2 (M2): the items of `offered` (the new optional items an ask showed) that an Allow switched off. No `declined`: none. One written exactly as the host keeps a
 // set (exactOptional): those of its items that were offered, so a required, foreign or already granted item it names is ignored. Anything else (not an object,
 // a kind that is not a list, a non-canonical or duplicate item, an unknown kind): every offered item, so nothing optional is granted without a readable Allow.
-function switchedOff(declined, offered) {
-    if (declined === undefined)
-        return {};
-    const s = (0, optional_1.exactOptional)(declined);
-    return s === null ? offered : (0, optional_1.intersectSet)(s, offered);
+// An offered item that starts off (STARTS_OFF) is also off unless `turnedOn`, read just as strictly, names it: a prompt that shows no line for it, or a page
+// that knows nothing of it, cannot grant it.
+function switchedOff(answer, offered) {
+    const s = answer.declined === undefined ? {} : (0, optional_1.exactOptional)(answer.declined);
+    if (s === null)
+        return offered;
+    const on = (answer.turnedOn === undefined ? null : (0, optional_1.exactOptional)(answer.turnedOn)) ?? {};
+    return (0, optional_1.unionSet)((0, optional_1.intersectSet)(s, offered), (0, optional_1.minusSet)((0, optional_1.intersectSet)(optional_1.STARTS_OFF, offered), on));
 }
 // What a grant decision of `m` starts from (ensureGrant and reviewNeeded read it the same way): the record it builds on, the request cut by
 // what the user took back and kept narrowed, its delta over the record, whether the A5 reset fires, and whether the plugin would newly keep
@@ -834,7 +843,7 @@ async function ensureGrantNow(store, prompter, m, providers, hooks, o) {
     }
     if (answer.decision !== 'allow')
         return deny();
-    const off = switchedOff(answer.declined, optDelta);
+    const off = switchedOff(answer, optDelta);
     const asked = withoutItems(req, off);
     // "Allow for selected characters only" on a request for all characters: the plugin gets the chosen ones.
     const narrow = answer.selected !== undefined && req.characters === 'all';
@@ -1102,7 +1111,7 @@ async function allowOptionalNow(store, prompter, m, providers, items, hooks, by)
     }
     if (moved())
         return 'kept';
-    const off = answer.decision !== 'allow' ? want : switchedOff(answer.declined, want);
+    const off = answer.decision !== 'allow' ? want : switchedOff(answer, want);
     const on = (0, optional_1.minusSet)(want, off);
     const granted = withItems(rec.granted, on);
     const declined = (0, optional_1.minusSet)((0, optional_1.unionSet)((0, optional_1.intersectSet)(rec.declined ?? {}, optional), off), itemsIn(granted, optional));

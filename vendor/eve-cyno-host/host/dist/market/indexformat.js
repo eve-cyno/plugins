@@ -435,6 +435,9 @@ function parseVersion(x, type, prefix, i, removed) {
     // API 1.17.0: a version that writes `permissions.optional` names an engines range no older host satisfies, as its manifest must (parseManifest).
     if (Object.hasOwn(x.permissions, 'optional') && !(0, manifest_1.optionalEnginesOk)(x.engines))
         drop(`${at}.engines`);
+    // API 1.36.0: the same for `localNetwork`, in either place.
+    if ((0, manifest_1.writesLocalNetwork)(x.permissions) && !(0, manifest_1.localNetworkEnginesOk)(x.engines))
+        drop(`${at}.engines`);
     return { ...out, engines: x.engines, permissions };
 }
 /** A listing of a known type, or a Drop naming the first field that is wrong. */
