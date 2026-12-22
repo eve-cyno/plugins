@@ -133,7 +133,7 @@ describe('vendor-host --verify', () => {
     for (const field of ['version', 'integrity']) {
       const t = copyRoot();
       const l = JSON.parse(fs.readFileSync(path.join(t, 'package-lock.json'), 'utf8'));
-      l.packages['node_modules/semver'][field] = field === 'version' ? '7.8.6' : 'sha512-AAAA';
+      l.packages['node_modules/semver'][field] = field === 'version' ? '7.8.5' : 'sha512-AAAA';
       fs.writeFileSync(path.join(t, 'package-lock.json'), JSON.stringify(l, null, 2) + '\n');
       assertFails(verify(t), new RegExp(`^FAIL dependency semver: package-lock\\.json ${field} `, 'm'));
     }
