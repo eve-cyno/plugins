@@ -1,12 +1,12 @@
 {
   "schema": 1,
   "generator": "sdk/tools/vendor-api.mjs",
-  "desktopCommit": "9659e6eb297d921606aa6555b57057e370e9c54c",
+  "desktopCommit": "ca9fdb6289cec99e2759a461c4c01d17c2eadacc",
   "version": "1.36.0",
   "files": {
-    "1.36.0.d.ts": "e514929558e2db568923f247290dbf49e30474e17c14d42e15c9a3121407041b",
+    "1.36.0.d.ts": "0ba63ecdfdb62abeea7ee248c510ce963297ab0a8453d31e6ebb213e6c86fbcf",
     "LICENSE": "e931cc324cd0c64eac1b5fb511468e8ed900a551f6427b54836527a8a4f0c0b5",
-    "README.md": "38f88b47bd1d321f485d5cc2f96793cba3d7d88c5d7bd424d008c2652df6c4e4",
+    "README.md": "ac6d70028e27adc1dd34d378a9995586fdba264f55e53959f229815c83476c23",
     "package.json": "2ec6b4e529b2ce178eba8c0d883b411bb6efd3aa7a69fdbd5b60dc58763a18e8"
   }
 }

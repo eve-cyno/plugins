@@ -437,7 +437,7 @@ export interface ServicesNamespace {
 }
 /** 1.33.0. One way a service consumer could send data out of the app (ServiceCallContext.egress). */
 export type EgressPath = 'account' | 'ai' | 'network' | 'provides' | 'services';
-/** What the host attests about the consumer of a service call (H14). */
+/** What the host attests about the consumer of a service call. */
 export interface ServiceCallContext {
     characterIds: number[];
     builtIn: boolean;
@@ -1592,7 +1592,7 @@ export interface FitSkillReq {
     direct: Array<[skillTypeId: number, level: SkillLevel]>;
     all: Array<[skillTypeId: number, level: SkillLevel]>;
 }
-/** `missing`: every unmet requirement of the type's own `direct` list at the pilot's levels (a missing prerequisite of a skill the pilot has trained is not a violation: the game checks only the item's own skills; owner ruling 2026-11-14). The training list is `requiredSkills().all`. */
+/** `missing`: every unmet requirement of the type's own `direct` list at the pilot's levels (a missing prerequisite of a skill the pilot has trained is not a violation: the game checks only the item's own skills). The training list is `requiredSkills().all`. */
 export interface FitCanUse {
     typeId: number;
     ok: boolean;

@@ -2,7 +2,7 @@
   "schema": 1,
   "generator": "tools/vendor-host.mjs",
   "desktop": {
-    "commit": "9659e6eb297d921606aa6555b57057e370e9c54c"
+    "commit": "ca9fdb6289cec99e2759a461c4c01d17c2eadacc"
   },
   "build": "npm --prefix host run build (product: no test key)",
   "hostApi": "1.36.0",
