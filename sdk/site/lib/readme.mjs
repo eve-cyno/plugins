@@ -9,6 +9,7 @@ export const SECTION_PAGES = {
   'Entry point': 'api',
   'Marketplace archives and updates': 'packaging',
   'Manifest limits': 'manifest',
+  'Local network': 'manifest',
   'Optional permissions': 'manifest',
   'Appearance and tile': 'manifest',
   'Running in the background': 'manifest',
@@ -31,6 +32,7 @@ export const SECTION_PAGES = {
   Overlays: 'api/overlays',
   Thumbnails: 'api/thumbnails',
   Hotkeys: 'api/hotkeys',
+  'Missing files': 'packaging',
 };
 
 /** Sections with a special reading: `Frozen surface` is split by `frozenParts` (history to api/versions, engines rule to api). */
@@ -83,7 +85,7 @@ export const REWRITES = [
   },
   {
     section: 'Clipboard',
-    pattern: /Detection is checked on Linux for a hint written by Electron;\s+real password managers are an owner check, and Windows is not verified yet\. /,
+    pattern: /Detection is checked on Linux for a hint written by Electron;\s+real password managers and Windows are not verified yet\. /,
     replacement: '',
     reason: 'an owner check status of the desktop project, not a behaviour an author can use',
   },
@@ -103,6 +105,18 @@ export const REWRITES = [
     section: 'Frozen surface',
     pattern: /outer rectangle cynod sees\)/,
     replacement: 'outer rectangle the app sees)',
+    reason: 'cynod is an internal process name',
+  },
+  {
+    section: 'Frozen surface',
+    pattern: /whose cynod predates the key/,
+    replacement: 'whose app predates the key',
+    reason: 'cynod is an internal process name',
+  },
+  {
+    section: 'ESI',
+    pattern: /whose cynod predates the key/,
+    replacement: 'whose app predates the key',
     reason: 'cynod is an internal process name',
   },
 ];

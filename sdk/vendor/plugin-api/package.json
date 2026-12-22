@@ -1,6 +1,6 @@
 {
   "name": "@eve-cyno/plugin-api",
-  "version": "1.30.0",
+  "version": "1.36.0",
   "description": "Types for the EVE-Cyno desktop plugin API (the eveCyno global)",
   "license": "MIT",
   "main": "dist/index.js",

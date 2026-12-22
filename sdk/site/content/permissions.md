@@ -40,6 +40,7 @@ The other permissions stay as granted while the plugin is installed.
 | `database` | `db` | Built-in plugins only (below). |
 | `services` | `services` | The interfaces the plugin calls, each with a major range such as `^1`. A plugin that only provides services (`contributes.services`) gets `services` without it. |
 | `optional` | `permissions` | Optional items: `esi`, `network`, `clipboard`, `notifications` and `localNetwork`. Needs `^1.17` or later. |
+| `localNetwork` | the page's network | `true`. Reach this computer or the local network (from 1.36.0, below). Always optional, off until the user turns it on. |
 
 `background` is not a permission key but a top-level field of `plugin.json`: the plugin keeps running with no view open. A plugin
 that is not built in asks the user for it as for a permission, and the user can take it back.
@@ -61,9 +62,14 @@ the value is `false`.
 At least one of `network` and `optional.network` must name a host. With `localNetwork` both lists also take `localhost`, IP literals
 that are not public, single-label names and `http://` origins:
 
-```json
+```json accept
 {
+  "id": "dev.example.my-plugin",
+  "name": "My Plugin",
+  "author": "Example Author",
+  "version": "0.1.0",
   "engines": { "eve-cyno-api": "^1.36" },
+  "main": "main.html",
   "permissions": {
     "network": ["http://192.168.1.20:8080", "https://nas.home.arpa"],
     "optional": { "localNetwork": true }

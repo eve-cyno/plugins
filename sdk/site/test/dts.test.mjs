@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { assignDeclarations, docText, firstSentence, interfaceMembers, namespacesOf, parseDts, referencedNames } from '../lib/dts.mjs';
 
-const VENDORED = new URL('../../vendor/plugin-api/1.30.0.d.ts', import.meta.url);
+const VENDORED = new URL('../../vendor/plugin-api/1.36.0.d.ts', import.meta.url);
 const SAMPLE = `/** Codes. */
 export type Code = 'a' | 'b';
 export interface Item {
@@ -89,10 +89,10 @@ test('the vendored 1.29.0 declarations: every export is read, once, on one page'
   assert.deepEqual(names, d.map((x) => x.name).sort());
 });
 
-test('the vendored EveCyno namespaces: 8 always present, 19 optional, account reserved', () => {
+test('the vendored EveCyno namespaces: 8 always present, 20 optional, account reserved', () => {
   const ns = namespacesOf(parseDts(readFileSync(VENDORED, 'utf8')));
   assert.equal(ns.filter((n) => !n.optional).length, 8);
-  assert.equal(ns.filter((n) => n.optional && !n.reserved).length, 19);
+  assert.equal(ns.filter((n) => n.optional && !n.reserved).length, 20);
   assert.deepEqual(ns.filter((n) => n.reserved).map((n) => n.name), ['account']);
   assert.deepEqual(ns.slice(0, 3).map((n) => n.name), ['host', 'storage', 'commands']);
 });
