@@ -41,7 +41,7 @@ The same answers give the same bytes: nothing in the output depends on the clock
 `static/style.css`, `test/manifest.test.mjs`, `entry/<id>.json`, a README for the new project, `.gitignore`, and
 `types/eve-cyno-plugin-api/` (the API's declarations and licence, copied from `sdk/vendor/plugin-api`).
 
-The project carries the API's declarations in `types/` and maps `@eve-cyno/plugin-api` to them in `tsconfig.json`, so it builds without the npm package. npm has `@eve-cyno/plugin-api@1.31.0`, which is older than these 1.36.0 declarations and lacks the newer API. To use the package instead, add it as a dev dependency, remove the `paths` entry and delete `types/`.
+The project carries the API's declarations in `types/` and maps `@eve-cyno/plugin-api` to them in `tsconfig.json`, so it builds without the npm package. npm's `@eve-cyno/plugin-api` 1.36.0 carries the same declarations as `types/`. To use the package instead, add it as a dev dependency, remove the `paths` entry and delete `types/`.
 
 ## Licences
 
