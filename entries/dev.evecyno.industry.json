@@ -13,6 +13,66 @@
   "source": "https://github.com/eve-cyno/eve-cyno-data",
   "versions": [
     {
+      "version": "0.7.0",
+      "released": "2026-12-22",
+      "changes": "New plan layout. You pick who builds before Build or buy. Build or buy opens on what you pay, when it is done and what buying it instead costs, with the whole plan on one time lane, a pace and longest-job choice, and Finish sooner. Slots show by pilot or by item, with a start list of the first jobs to install. Prices, hauling, slots, home market and invention skills sit in one Assumptions drawer, also over Review. The My market picker is back on the Prices tab. You pay names the bought items that have no price.",
+      "engines": "^1.33",
+      "permissions": {
+        "characters": "all",
+        "esi": [
+          "esi-skills.read_skills.v1"
+        ],
+        "storage": {
+          "quotaMB": 20
+        },
+        "data": [
+          "market.hubs"
+        ],
+        "services": {
+          "assets.stock": "^1",
+          "assets.industry": "^1"
+        },
+        "optional": {
+          "esi": [
+            "esi-universe.read_structures.v1",
+            "esi-corporations.read_structures.v1",
+            "esi-assets.read_corporation_assets.v1",
+            "esi-markets.structure_markets.v1"
+          ],
+          "notifications": true
+        }
+      },
+      "url": "https://downloads.eve-cyno.dev/plugins/dev.evecyno.industry/0.7.0/dev.evecyno.industry-0.7.0.zip",
+      "sha256": "6fa9f6d59d5826b20f05dc2cbdbada5a75ace010f6752fae3e29b67e81066d93",
+      "size": 9706337,
+      "screenshots": [
+        {
+          "path": "shots/01-what.webp",
+          "caption": "Start a project by naming what you want to build, or paste a list.",
+          "width": 1272,
+          "height": 560,
+          "size": 26168,
+          "sha256": "abe2beac8d97c7ff4442247882ed0b65e5b3b8fa012f1d17a43da8855e1514f5"
+        },
+        {
+          "path": "shots/02-build-or-buy.webp",
+          "caption": "See the whole plan on one time lane, change the pace or the longest job, and build or buy each group.",
+          "width": 1272,
+          "height": 606,
+          "size": 67768,
+          "sha256": "00c8856719695e5bfaabfeb0cae885cc5187b8136c6e5e254b52ac4f7e74b553"
+        },
+        {
+          "path": "shots/03-materials.webp",
+          "caption": "See everything still to buy, priced from your market, and copy it as a multibuy.",
+          "width": 1260,
+          "height": 750,
+          "size": 39978,
+          "sha256": "ddae7df19c1637c9e3e064363c0f92b70d6e40b7c85223a6b334b99d2867522e"
+        }
+      ]
+    },
+    {
       "version": "0.6.0",
       "released": "2026-12-21",
       "changes": "Each project has a longest job: 30 days by default, presets down to 1 day, or your own from 1 hour. Jobs are split to fit and spread over your characters by load. Hauling (a rate per m³ plus a fee), once set, is added to every bought price. Your home market is a price source beside Jita, and you can switch between Jita sell and buy, with Undo. Tech II items plan invention. Projects › Defaults sets prices, hauling and slots per pilot for new projects; a saved project changes its own in Assumptions. Projects saved by this version do not open in an older Industry.",
