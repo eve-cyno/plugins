@@ -38,7 +38,7 @@ const classesOf = (text) => new Set([...text.matchAll(/\bclass="([^"]*)"/g)].fla
 test('every page of plan section 3 is built, once, and the build says so', () => {
   assert.deepEqual(off.pages.map((p) => p.slug).sort(), [...PLAN_PAGES].sort());
   assert.equal(new Set(PLAN_PAGES).size, PLAN_PAGES.length);
-  assert.equal(NAMESPACES.length, 27);
+  assert.equal(NAMESPACES.length, 28);
   for (const slug of PLAN_PAGES) assert.ok(html(join(tmp, 'off'), slug).startsWith('<!DOCTYPE html>'), slug);
 });
 
@@ -185,7 +185,7 @@ test('the search index lists every page once, with a URL that exists', () => {
   const index = JSON.parse(/<script type="application\/json" data-search-index>([\s\S]*?)<\/script>/.exec(page)[1]);
   assert.equal(index.length, PLAN_PAGES.length);
   assert.deepEqual(index.map((i) => i.u).sort(), off.pages.map((p) => p.url).sort());
-  assert.equal(index.filter((i) => i.k === 'tool').length, 27);
+  assert.equal(index.filter((i) => i.k === 'tool').length, 28);
 });
 
 test('source of truth: the namespace list, the manifest rows, the check ids', () => {
@@ -196,7 +196,7 @@ test('source of truth: the namespace list, the manifest rows, the check ids', ()
 
   const schema = JSON.parse(readFileSync(join(REPO_ROOT, 'vendor/eve-cyno-host/host/dist/schemas/manifest.v1.json'), 'utf8'));
   const counts = schemaCounts(schema);
-  assert.deepEqual(counts, { top: 16, required: 5, permissions: 20, contributes: 9 });
+  assert.deepEqual(counts, { top: 16, required: 5, permissions: 21, contributes: 9 });
   const manifest = html(join(tmp, 'off'), 'manifest');
   for (const key of Object.keys(schema.properties)) assert.match(manifest, new RegExp(`<span class="p-name">${key}</span>`), key);
   for (const key of Object.keys(schema.properties)) assert.ok(NOTES[key], `NOTES.${key}: every top-level property has a hand-written note`);
@@ -367,6 +367,12 @@ test('README prose: every paragraph, list item and code block of a mapped sectio
       if (block) { if (/^(```|~~~)/.test(line)) { code.push(block.join('\n')); block = null; } else block.push(line); continue; }
       if (/^(```|~~~)/.test(line)) { para = null; block = []; continue; }
       if (!line.trim()) { para = null; continue; }
+      if (/^\s*\|/.test(line)) {
+        // A table row: the site renders a table, so each cell is its own unit and the separator row is none.
+        para = null;
+        if (!/^\s*\|[\s:|-]+\|\s*$/.test(line)) for (const cell of line.trim().replace(/^\||\|$/g, '').split('|')) prose.push([cell]);
+        continue;
+      }
       const item = /^\s*(?:[-*+]|\d+[.)])\s+(.*)$/.exec(line);
       if (item || para === null) { para = [item ? item[1] : line]; prose.push(para); } else para.push(line);
     }
@@ -434,15 +440,15 @@ test('submitting: the CONTRIBUTING.md text is embedded, the repository-side "Run
   let skip = false;
   let fence = false;
   for (const line of contributing.split('\n')) {
-    if (/^```/.test(line)) { fence = !fence; continue; }
+    if (/^\s*```/.test(line)) { fence = !fence; continue; }
     if (fence) continue;
-    const h = /^##\s+(.*)$/.exec(line);
-    if (h) { skip = h[1] === 'Run the checks locally'; if (!skip) items.push({ heading: h[1] }); continue; }
+    const h = /^(##|###)\s+(.*)$/.exec(line);
+    if (h) { if (h[1] === '##') skip = h[2] === 'Run the checks locally'; if (!skip) items.push({ heading: h[2] }); continue; }
     if (skip || /^#\s/.test(line) || !line.trim()) continue;
     if (/^\s*(\d+\.|-)\s+/.test(line) || !items.length || items[items.length - 1].heading) items.push({ text: line.replace(/^\s*(\d+\.|-)\s+/, '') });
     else items[items.length - 1].text += ` ${line.trim()}`;
   }
-  const norm = (s) => s.replace(/[`<>]/g, '').replace(/\s+/g, ' ').trim();
+  const norm = (s) => s.replace(/\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/[`<>]/g, '').replace(/\s+/g, ' ').trim();
   assert.ok(items.length >= 12);
   for (const it of items) assert.ok(text.replace(/[<>]/g, '').includes(norm(it.heading ?? it.text)), `embedded: ${(it.heading ?? it.text).slice(0, 50)}`);
   assert.doesNotMatch(html(join(tmp, 'off'), 'submitting'), /<h2 id="run-the-checks-locally"|<pre><code>npm ci\nnpm test/);
@@ -453,7 +459,7 @@ test('submitting: the CONTRIBUTING.md text is embedded, the repository-side "Run
 test('policy: POLICY.md is embedded in full (every paragraph and list item)', () => {
   const policy = readFileSync(join(REPO_ROOT, 'POLICY.md'), 'utf8').replace(/^# .*\n+/, '');
   const text = textOf(main(join(tmp, 'off'), 'policy')).replace(/[<>]/g, '');
-  const blocks = policy.split(/\n\n+/).map((b) => b.replace(/^##\s+.*\n?/gm, '').replace(/[`<>]/g, '').replace(/\s+/g, ' ').trim()).filter(Boolean);
+  const blocks = policy.split(/\n\n+/).map((b) => b.replace(/^##\s+.*\n?/gm, '').replace(/[`<>]|\*\*/g, '').replace(/\s+/g, ' ').trim()).filter(Boolean);
   assert.ok(blocks.length >= 10);
   for (const b of blocks) assert.ok(text.includes(b), b.slice(0, 60));
 });
