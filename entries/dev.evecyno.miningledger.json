@@ -13,6 +13,46 @@
   "source": null,
   "versions": [
     {
+      "version": "0.4.1",
+      "released": "2026-12-22",
+      "changes": "Mining Ledger now shows what your ore reprocesses into: a table with each product, its quantity, unit price and ISK, the same list under each ore of a pilot, and product rows at the end of the CSV. The Reprocessed value now assumes the full yield with the RX-804 implant (90.63 %, was 87.14 %), so it is higher than before for the same ore.",
+      "engines": "^1.4",
+      "permissions": {
+        "gameEvents": [
+          "mining"
+        ],
+        "files": true,
+        "storage": {
+          "quotaMB": 1
+        },
+        "network": [
+          "https://data.eve-cyno.dev"
+        ],
+        "characters": "all"
+      },
+      "url": "https://downloads.eve-cyno.dev/plugins/dev.evecyno.miningledger/0.4.1/dev.evecyno.miningledger-0.4.1.zip",
+      "sha256": "ccc20bb0a039a4b1644b5b1734b1e1c6443969618e58480dcdbe432a214bb0a3",
+      "size": 163034,
+      "screenshots": [
+        {
+          "path": "shots/01-session.webp",
+          "caption": "Mining Ledger totals your session for each pilot and shows what the haul reprocesses into.",
+          "width": 820,
+          "height": 658,
+          "size": 42010,
+          "sha256": "7c7d4fb3db24e7515c4e3402eea93d5a1b02bc2a7a06eb833e5c9c3f7049004a"
+        },
+        {
+          "path": "shots/02-ores.webp",
+          "caption": "Open a pilot to see each ore: units, volume, ISK and the products it reprocesses into.",
+          "width": 820,
+          "height": 844,
+          "size": 61140,
+          "sha256": "ff67bdbb7dc914da6bb811b856685a84db757be13eb5f15f90f993c5449246ad"
+        }
+      ]
+    },
+    {
       "version": "0.4.0",
       "released": "2026-12-19",
       "changes": "Ore, ice and gas are priced as their compressed form where that trades: compressing keeps the units, so one compressed unit is one mined unit, and raw moon ores barely trade while their compressed forms do (Shining Loparite now gets the Compressed Shining Loparite price). The raw price is the fallback. The Jita outlier guard applies to each form. The CSV gains a last column, price_form (compressed or ore). Gas with a compressed form (27 of 28 types) is priced the same way; selling compressed gas loses nothing.",
