@@ -1,0 +1,33 @@
+# Dependabot version updates: one grouped PR per ecosystem each month.
+# Security alerts are on in the repository settings; security update PRs stay off.
+# Every Dependabot PR is a change outside entries/: it follows docs/RUNBOOK.md and merges only on the
+# owner's word, locally, never in the web UI.
+version: 2
+updates:
+  # The SDK's own dev tools (TypeScript for the declaration tests). The scaffold template pins the
+  # same TypeScript; a bump that the template tests refuse is moved by hand in both places.
+  - package-ecosystem: "npm"
+    directory: "/sdk"
+    schedule:
+      interval: "monthly"
+      day: "monday"
+    open-pull-requests-limit: 2
+    groups:
+      sdk-minor-and-patch:
+        update-types: ["minor", "patch"]
+
+  # The root package.json is not listed: ajv and semver there must equal the versions in
+  # vendor/eve-cyno-host/MANIFEST.json and move only with a re-vendor from the desktop
+  # (tools/vendor-host.mjs).
+
+  # Actions in .github/workflows (pinned by commit SHA; every update type in one PR). A workflow
+  # change must pass tools/check-workflows.mjs and the owner reads it in full before a publish run.
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "monthly"
+      day: "monday"
+    open-pull-requests-limit: 1
+    groups:
+      github-actions:
+        patterns: ["*"]

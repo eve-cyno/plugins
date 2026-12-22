@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "generator": "sdk/tools/vendor-api.mjs",
-  "desktopCommit": "ca9fdb6289cec99e2759a461c4c01d17c2eadacc",
+  "desktopCommit": "5705497593db112c7203089704f76a0ff7bf6ec7",
   "version": "1.36.0",
   "files": {
     "1.36.0.d.ts": "0ba63ecdfdb62abeea7ee248c510ce963297ab0a8453d31e6ebb213e6c86fbcf",
