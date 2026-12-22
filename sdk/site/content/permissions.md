@@ -13,7 +13,7 @@ plugin API exists only when its permission is granted, so a plugin finds out wha
 
 Settings > Privacy can take back these parts one at a time: `characters`, `esi`, `network`, `ai`, `gamelogs`, `chatlogs`, `gameEvents`, `background`, `services`.
 
-`gamelogs` and `chatlogs` are the two values of `logs`. The clipboard has a switch of its own there, and so does each optional item.
+`gamelogs` and `chatlogs` are the two values of `logs`. The clipboard has a switch of its own there, and so does each optional item, `localNetwork` included (from plugin API 1.36.0, below).
 The other permissions stay as granted while the plugin is installed.
 
 ## What each permission unlocks
@@ -24,7 +24,7 @@ The other permissions stay as granted while the plugin is installed.
 | `esi` | `esi` | Registered ESI scopes, at most 64. Needs `characters` set to `selected` or `all`. |
 | `logs` | `logs`, `chat` | `gamelogs` gives `logs` and needs `characters`. `chatlogs` gives `chat`, to a built-in plugin or to a plugin that cannot send data out (below). |
 | `clipboard` | `clipboard` | `["read"]`. |
-| `network` | the page's network, `dataapi` | The https origins the page may reach, at most 32. Never a shared host (below). The origin `https://data.eve-cyno.dev` also gives `dataapi`. |
+| `network` | the page's network, `dataapi` | The https origins the page may reach, at most 32 (with `localNetwork`, more kinds, below). Never a shared host (below). The origin `https://data.eve-cyno.dev` also gives `dataapi`. |
 | `overlays` | `overlays`, `windows` | |
 | `hotkeys` | `hotkeys`, `windows` | |
 | `windowThumbnails` | `thumbnails`, `windows` | |
@@ -39,7 +39,7 @@ The other permissions stay as granted while the plugin is installed.
 | `storage` | `storage` | `storage` is always there. `quotaMB` from 1 to 20 sets its size; the default is 5 MB, and more than 5 asks the user. |
 | `database` | `db` | Built-in plugins only (below). |
 | `services` | `services` | The interfaces the plugin calls, each with a major range such as `^1`. A plugin that only provides services (`contributes.services`) gets `services` without it. |
-| `optional` | `permissions` | Optional items: `esi`, `network`, `clipboard` and `notifications`. Needs `^1.17` or later. |
+| `optional` | `permissions` | Optional items: `esi`, `network`, `clipboard`, `notifications` and `localNetwork`. Needs `^1.17` or later. |
 
 `background` is not a permission key but a top-level field of `plugin.json`: the plugin keeps running with no view open. A plugin
 that is not built in asks the user for it as for a permission, and the user can take it back.
@@ -47,9 +47,62 @@ that is not built in asks the user for it as for a permission, and the user can 
 ## Optional items
 
 `permissions.optional` lists items the plugin can work without, in the shapes of the required part: `esi` scopes, `network` origins,
-`clipboard: ["read"]` and `notifications: true`. The prompt shows each with a switch, on by default. The plugin reads what it got with
+`clipboard: ["read"]`, `notifications: true` and `localNetwork: true`. The prompt shows each with a switch, on by default
+(`localNetwork` off). The plugin reads what it got with
 `eveCyno.permissions.get()` and asks again with `eveCyno.permissions.request(items)`, from a user's click in its main page. The
 [plugin.json reference](@@manifest) has the whole rule.
+
+## Local network
+
+From plugin API 1.36.0, `localNetwork: true` lets a plugin reach a server on this computer or the user's local network, such as a
+home server or a tool that listens on `localhost`. The engines range needs a lowest version of at least 1.36.0 (`^1.36`), also when
+the value is `false`.
+
+At least one of `network` and `optional.network` must name a host. With `localNetwork` both lists also take `localhost`, IP literals
+that are not public, single-label names and `http://` origins:
+
+```json
+{
+  "engines": { "eve-cyno-api": "^1.36" },
+  "permissions": {
+    "network": ["http://192.168.1.20:8080", "https://nas.home.arpa"],
+    "optional": { "localNetwork": true }
+  }
+}
+```
+
+Public hosts stay `https://` with a DNS name. A public IP literal is refused in the manifest. An `http://` DNS name is accepted
+there, but a request to it is refused when any address the name resolves to is public.
+
+The permission is always optional and off at first start, wherever the manifest writes it: the user turns the switch on in the
+prompt or in Settings > Privacy (`Local network`). The plugin runs without it, so say in your page what to switch on. EVE-Cyno's own
+listeners on this computer stay refused with the switch on.
+
+A local `https://` server is verified like any other host: a private CA works when the computer's trust store that the app's browser
+engine reads trusts it, and an untrusted certificate cannot be accepted.
+
+A refused `http://` request gets status 403, a refused `https://` request rejects `fetch` with a `TypeError`.
+`eveCyno.host.networkDenial({ origin })` takes an origin the manifest names (`new URL(url).origin`) and gives `{ reason }` for the
+last refusal, or `null`:
+
+| `reason` | The host refused because |
+| --- | --- |
+| `not_declared` | the plugin may not reach this origin now, for example an optional host the user has not allowed |
+| `not_granted` | the address is not public and the `localNetwork` switch is off |
+| `blocked_private_address` | the address is not public and the manifest has no `localNetwork` |
+| `app_listener` | it is one of EVE-Cyno's own listeners |
+| `public_http` | the request was `http://` and the name resolves to a public address |
+| `unresolvable` | the name did not resolve |
+| `busy` | too many connections or name lookups at once; try again |
+
+Plan for these:
+
+- Turning the switch on or off restarts the plugin page and ends responses still open.
+- With the permission declared and the switch off, the plugin's HTTP cache is cleared at every start: do not rely on it. An update
+  that removes the permission does not clear the cache.
+- An IPv6 literal origin widens the page's content security policy to `<scheme>://*:<port>`; the request filter and the proxy still
+  hold the exact address. WebTransport passes neither of the two: only the browser engine's refusal to open it with a proxy set
+  stops it.
 
 ## Plugins that can send data out
 
@@ -112,7 +165,7 @@ A shared host:
 }
 ```
 
-An origin that is not https:
+An origin that is not https, without `localNetwork`:
 
 ```json refuse:bad_manifest why:only_https_origins_are_allowed
 {
