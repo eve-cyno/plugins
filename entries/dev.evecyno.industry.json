@@ -13,6 +13,67 @@
   "source": "https://github.com/eve-cyno/eve-cyno-data",
   "versions": [
     {
+      "version": "0.7.5",
+      "released": "2026-12-23",
+      "changes": "Build or buy now has three views: By stage, Tree and Raw materials. Tree shows the production chain from the product down, with Build and Buy on each item, the same decisions as By stage. Raw materials lists everything you buy, with what stock covers, the unit price and the line cost. A blocked item is named above every view. In By stage, large figures no longer run into each other, a long group name stays beside its arrow, and a blocked group's note is laid out in full.",
+      "engines": "^1.33",
+      "permissions": {
+        "characters": "all",
+        "esi": [
+          "esi-skills.read_skills.v1"
+        ],
+        "storage": {
+          "quotaMB": 20
+        },
+        "data": [
+          "market.hubs"
+        ],
+        "services": {
+          "assets.stock": "^1",
+          "assets.industry": "^1"
+        },
+        "optional": {
+          "esi": [
+            "esi-universe.read_structures.v1",
+            "esi-corporations.read_structures.v1",
+            "esi-assets.read_corporation_assets.v1",
+            "esi-markets.structure_markets.v1",
+            "esi-location.read_location.v1"
+          ],
+          "notifications": true
+        }
+      },
+      "url": "https://downloads.eve-cyno.dev/plugins/dev.evecyno.industry/0.7.5/dev.evecyno.industry-0.7.5.zip",
+      "sha256": "07b13b01be5bdf172e4e84cdd7dc7dcbd553cdec84a3a854ae9a7224289308d2",
+      "size": 9847389,
+      "screenshots": [
+        {
+          "path": "shots/01-what.webp",
+          "caption": "Start a project by naming what you want to build, or paste a list.",
+          "width": 1272,
+          "height": 560,
+          "size": 26168,
+          "sha256": "abe2beac8d97c7ff4442247882ed0b65e5b3b8fa012f1d17a43da8855e1514f5"
+        },
+        {
+          "path": "shots/02-build-or-buy.webp",
+          "caption": "See the whole plan on one time lane, change the pace or the longest job, and build or buy each group.",
+          "width": 1272,
+          "height": 606,
+          "size": 83286,
+          "sha256": "830d76cf452bf7bb0028aea598ea17b095279c2e3b22bc1e11febfad873ad049"
+        },
+        {
+          "path": "shots/03-materials.webp",
+          "caption": "See everything still to buy, priced from your market, and copy it as a multibuy.",
+          "width": 1260,
+          "height": 750,
+          "size": 39978,
+          "sha256": "ddae7df19c1637c9e3e064363c0f92b70d6e40b7c85223a6b334b99d2867522e"
+        }
+      ]
+    },
+    {
       "version": "0.7.4",
       "released": "2026-12-23",
       "changes": "You can pick the structure you are docked in as your market or as a facility; Industry asks once to read your location. The Prices page shows the price of one run of the product next to its materials. The plan lists the blueprints you have and the ones you lack, with Buy all missing (it never buys what the project builds), and Who builds is a grid with the pilots with the most slots first and Select all or none. Build or buy has one line per item with Build, Buy and Market columns, a hint on whether to build or buy, the build time, where bought items come from, and the market price of items you already hold. \"You pay\" compares with the plan before your changes and lists each change in the order you made it, with its own figures; Undo takes back the last one, and a price move is never counted as your change.",
