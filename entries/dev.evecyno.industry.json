@@ -13,6 +13,67 @@
   "source": "https://github.com/eve-cyno/eve-cyno-data",
   "versions": [
     {
+      "version": "0.7.4",
+      "released": "2026-12-23",
+      "changes": "You can pick the structure you are docked in as your market or as a facility; Industry asks once to read your location. The Prices page shows the price of one run of the product next to its materials. The plan lists the blueprints you have and the ones you lack, with Buy all missing (it never buys what the project builds), and Who builds is a grid with the pilots with the most slots first and Select all or none. Build or buy has one line per item with Build, Buy and Market columns, a hint on whether to build or buy, the build time, where bought items come from, and the market price of items you already hold. \"You pay\" compares with the plan before your changes and lists each change in the order you made it, with its own figures; Undo takes back the last one, and a price move is never counted as your change.",
+      "engines": "^1.33",
+      "permissions": {
+        "characters": "all",
+        "esi": [
+          "esi-skills.read_skills.v1"
+        ],
+        "storage": {
+          "quotaMB": 20
+        },
+        "data": [
+          "market.hubs"
+        ],
+        "services": {
+          "assets.stock": "^1",
+          "assets.industry": "^1"
+        },
+        "optional": {
+          "esi": [
+            "esi-universe.read_structures.v1",
+            "esi-corporations.read_structures.v1",
+            "esi-assets.read_corporation_assets.v1",
+            "esi-markets.structure_markets.v1",
+            "esi-location.read_location.v1"
+          ],
+          "notifications": true
+        }
+      },
+      "url": "https://downloads.eve-cyno.dev/plugins/dev.evecyno.industry/0.7.4/dev.evecyno.industry-0.7.4.zip",
+      "sha256": "462fe49548617bdec4edc741eb24f63c47b4aaf00150584c2540bb16a6cfac72",
+      "size": 9819169,
+      "screenshots": [
+        {
+          "path": "shots/01-what.webp",
+          "caption": "Start a project by naming what you want to build, or paste a list.",
+          "width": 1272,
+          "height": 560,
+          "size": 26168,
+          "sha256": "abe2beac8d97c7ff4442247882ed0b65e5b3b8fa012f1d17a43da8855e1514f5"
+        },
+        {
+          "path": "shots/02-build-or-buy.webp",
+          "caption": "See the whole plan on one time lane, change the pace or the longest job, and build or buy each group.",
+          "width": 1272,
+          "height": 606,
+          "size": 79042,
+          "sha256": "781d01f29351d989ae35daaa544bed6dc4d3c06a1700431d3cf39fb44396c191"
+        },
+        {
+          "path": "shots/03-materials.webp",
+          "caption": "See everything still to buy, priced from your market, and copy it as a multibuy.",
+          "width": 1260,
+          "height": 750,
+          "size": 39978,
+          "sha256": "ddae7df19c1637c9e3e064363c0f92b70d6e40b7c85223a6b334b99d2867522e"
+        }
+      ]
+    },
+    {
       "version": "0.7.3",
       "released": "2026-12-23",
       "changes": "You can pick the structure you are docked in as your market or as a facility; Industry asks once to read your location. The Prices page shows the price of one run of the product next to its materials. The plan lists the blueprints you have and the ones you lack, with Buy all missing (it never buys what the project builds), and Who builds is a grid with the pilots with the most slots first and Select all or none. Build or buy has one line per item with Build, Buy and Market columns, a hint on whether to build or buy, the build time, where bought items come from, and the market price of items you already hold. \"You pay\" compares with the plan before your changes, also after Undo, and no longer shows the faster pace as cheaper.",

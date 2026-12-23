@@ -1,1 +1,11 @@
-[]
+[
+  {
+    "id": "dev.evecyno.industry",
+    "versions": [
+      "0.7.2",
+      "0.7.3"
+    ],
+    "reason": "Replaced by 0.7.4: the \"You pay\" list of changes could show them in the wrong order, and Undo could take back the wrong one.",
+    "date": "2026-12-23"
+  }
+]
