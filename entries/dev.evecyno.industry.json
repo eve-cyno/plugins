@@ -13,6 +13,67 @@
   "source": "https://github.com/eve-cyno/eve-cyno-data",
   "versions": [
     {
+      "version": "0.7.6",
+      "released": "2026-12-24",
+      "changes": "Build or buy says what it is loading or working out, and on the first load it counts the prices read so far. Large plans no longer stall while prices arrive. Table rows are separated by thin lines, and the view switch stays at the top while you scroll. The cheaper of Build and Buy is marked green, light green when the home market holds only part of the quantity at a good price. A plan that needs more than 5,000 jobs says so and what to do, instead of \"The plan could not be read\". When a change fails, a message offers Retry.",
+      "engines": "^1.33",
+      "permissions": {
+        "characters": "all",
+        "esi": [
+          "esi-skills.read_skills.v1"
+        ],
+        "storage": {
+          "quotaMB": 20
+        },
+        "data": [
+          "market.hubs"
+        ],
+        "services": {
+          "assets.stock": "^1",
+          "assets.industry": "^1"
+        },
+        "optional": {
+          "esi": [
+            "esi-universe.read_structures.v1",
+            "esi-corporations.read_structures.v1",
+            "esi-assets.read_corporation_assets.v1",
+            "esi-markets.structure_markets.v1",
+            "esi-location.read_location.v1"
+          ],
+          "notifications": true
+        }
+      },
+      "url": "https://downloads.eve-cyno.dev/plugins/dev.evecyno.industry/0.7.6/dev.evecyno.industry-0.7.6.zip",
+      "sha256": "34ddda7a23e1e9b6e6ee34c41956ccc26de88b1e60b6f33434a367f3a87b8f6b",
+      "size": 9951430,
+      "screenshots": [
+        {
+          "path": "shots/01-what.webp",
+          "caption": "Start a project by naming what you want to build, or paste a list.",
+          "width": 1272,
+          "height": 560,
+          "size": 22292,
+          "sha256": "6763b4988fc26d5674b2af9f5abd0b61c2c0d2162d60ff15260b654528ee5b1c"
+        },
+        {
+          "path": "shots/02-build-or-buy.webp",
+          "caption": "See the whole plan on one time lane, change the pace or the longest job, and build or buy each group.",
+          "width": 1272,
+          "height": 606,
+          "size": 82212,
+          "sha256": "4b385f3be491816fe65789174701952fd8891a76745ef0f0a92cd70d3babf682"
+        },
+        {
+          "path": "shots/03-materials.webp",
+          "caption": "See everything still to buy, priced from your market, and copy it as a multibuy.",
+          "width": 1260,
+          "height": 750,
+          "size": 39978,
+          "sha256": "8774476aedd53686fe18e3b82c6ba460a429bc4c4c36f48a707dcbb606d6ff98"
+        }
+      ]
+    },
+    {
       "version": "0.7.5",
       "released": "2026-12-23",
       "changes": "Build or buy now has three views: By stage, Tree and Raw materials. Tree shows the production chain from the product down, with Build and Buy on each item, the same decisions as By stage. Raw materials lists everything you buy, with what stock covers, the unit price and the line cost. A blocked item is named above every view. In By stage, large figures no longer run into each other, a long group name stays beside its arrow, and a blocked group's note is laid out in full.",
