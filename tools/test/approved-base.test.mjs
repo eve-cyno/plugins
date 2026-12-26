@@ -281,7 +281,7 @@ describe('approved-base: direction and failures', () => {
     const r = await call({ under: UNDER, others: [{ run: run(251, 'publish.yml', sha('c'), '2026-12-05T10:00:00Z'), approvals: [approval(REVIEWER, ['mirror'])], jobs: jobs(251, [['sign-test', 'success'], ['upload', 'success']]) }] });
     assert.equal(r.code, 3, r.text);
     assert.match(r.text, /^FIRST PUBLISH: /m);
-    assert.match(r.text, /only while the trusted worktree's commit is <X>, the newest commit you read in full, and no index head was ever published /);
+    assert.match(r.text, /only while the trusted worktree's commit is <X>, the newest commit you read whole, and no index head was ever published /);
     assert.match(r.text, /no index head was ever published \(the verified-run ledger of ruling R11, ~\/\.local\/state\/eve-cyno\/plugins-verified\.tsv, has no line\)/,
       'FIRST PUBLISH names the record it relies on');
   });
@@ -734,7 +734,7 @@ describe('approved-base: <A> against the trusted worktree HEAD', () => {
 });
 
 // AB-rollout-*: the one-time rollout bootstrap (docs/RUNBOOK.md, "Once: the rollout of the plugins flow"). After rollout step 3 the
-// trusted worktree's HEAD <T> is the merge <M> the owner read in full, while <A>, the last production run, is an older commit run
+// trusted worktree's HEAD <T> is the merge <M> the owner read whole, while <A>, the last production run, is an older commit run
 // with the old workflows (job upload needs job sign). <T> is no ancestor of <A>, so the recovery refuses every run; --rollout <T>
 // goes on from <T> only while no ledger exists, <A> is a strict ancestor of <T>, the flag names <T> exactly, <B> descends from <T>
 // and <A>'s own workflow at <A> has the old shape. The range is read from <T>: <T>...<B>.
@@ -811,7 +811,7 @@ describe('approved-base: the rollout bootstrap (--rollout <T>)', () => {
     assert.match(r.lines[i], /: https:\/\/github\.com\/eve-cyno\/plugins\/actions\/runs\/200$/, '<A>\'s run page');
     assert.equal(r.lines[i + 1], `ROLLOUT ${x.a} ${x.t}`, r.text);
     assert.equal(r.lines[i + 2], `NO LEDGER ${r.ledger}: checked, no file there`, 'the ROLLOUT output names the ledger path it checked');
-    assert.ok(r.lines.includes(`T ${x.t} is the merge the owner read in full ("read in full ${x.t}")`), r.text);
+    assert.ok(r.lines.includes(`T ${x.t} is the merge the owner read whole`), r.text);
     assert.doesNotMatch(r.text, /no run and no ledger line name it/, 'a claim the tool does not check is never printed');
     assert.ok(r.lines.includes(`compare ${x.a}...${x.b}: ahead`), 'compare <A>...<B> still applies');
     assert.ok(r.lines.includes(`Read every change other than the entries/<id>.json files and revoked.json (anything else in entries/ too): https://${'github.com'}/eve-cyno/plugins/compare/${x.t}...${x.b}`), r.text);

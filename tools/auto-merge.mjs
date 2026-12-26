@@ -1,7 +1,8 @@
 #!/usr/bin/env node
-// tools/auto-merge.mjs: the merge verdict for a pull request the project account opened (docs/RUNBOOK.md "Publishing"). The
-// coordinator merges such a pull request without the owner's "merge <H>" only on AUTO-MERGE ALLOWED, run from the trusted worktree;
-// then RUNBOOK 1.5 (the merge, its parents, the pull/<n>/merge tree) and 1.5a (merge-scope --read, check-envs) run as before. The
+// tools/auto-merge.mjs: the merge verdict for a pull request (docs/RUNBOOK.md "Publishing"). The coordinator merges the project
+// account's own pull request on AUTO-MERGE ALLOWED, or on `OWN PR: merge on the release word` once the owner has said to release it;
+// it never asks him for a phrase or a hash. Any other pull request takes the strict path. Run it from the trusted worktree; then
+// RUNBOOK 1.5 (the merge, its parents, the pull/<n>/merge tree) and 1.5a (merge-scope --read, check-envs) run as before. The
 // tool never merges, pushes, fetches or comments: it reads GitHub (gh api, GET only, eve-cyno/plugins only) and git plumbing.
 //
 // Usage: node tools/auto-merge.mjs --pr <n> --repo-dir <checkout> --head <H> [--desktop-dir <desktop checkout>] [--wasm-comments]
@@ -38,8 +39,24 @@
 //      its own (4). Review mode never runs C8, so the version rules are held in 4 as well. A change to the name, author, type,
 //      provenance repository or maintainers is still class identity (diff.mjs identityChanged);
 //   7. the reviewer's login and id are written nowhere in <H> (check-envs.mjs identityHits).
-// Output: TRUSTED HEAD <T> first, then the steps' lines. Verdicts (the last line): AUTO-MERGE ALLOWED <H> onto <B> (ENTRIES-ONLY|VENDOR-ONLY), exit 0; OWNER MERGE <reason>; <reason>...,
-// exit 3; ERROR: <one line>, exit 1; usage on stderr, exit 2. Every line is printable ASCII, and the reviewer's login and id are
+// "Own" means: GitHub's record of the pull request names the project account as its author (login and id) and eve-cyno/plugins as its
+// head repository. Commit names, branch names and titles are never read for it. For an own pull request:
+//   - the scope OWNER, a revocation, a changed source or provenance and every review class are NOTE lines, not reasons: the owner's word
+//     to release covers them. Every other failure stays a reason (NOT READY): it is fixed, never waved through;
+//   - a change outside entries/, revoked.json, docs/, vendor/ and the *.md files of the root and of sdk/ (a tool, a workflow, a schema,
+//     a package file, the code of sdk/) needs an independent review of <H> on record: a project-account comment whose last line is
+//     REVIEW PASS <H>, with no newer one whose last line holds REVIEW FAIL in any form. It is stale, and a reason, once main has
+//     changed a path of that kind since the merge base (what the review read is <MB>...<H>); an entry, vendor/ or a document merged to
+//     main in between leaves it standing. The tool cannot tell who wrote it: the coordinator answers for that;
+//   - a change to vendor/ needs the vendor check, mixed with other paths too, and next to one of VENDOR_TOOLS (approved-base.mjs) it
+//     is a reason: that pull request is never merged;
+//   - a wasm version whose newest wasm-check line is not a PASS is a reason; one with no line, or a PASS for another archive, is named
+//     in the verdict, and the coordinator records its R2 and R3 reading before the merge;
+//   - a third-party entry in it (POLICY.md "Human review") is named in the verdict: the owner reads it and says so in his own words.
+// Output: TRUSTED HEAD <T> first, then the steps' lines. Verdicts (the last line): AUTO-MERGE ALLOWED <H> onto <B>
+// (ENTRIES-ONLY|VENDOR-ONLY), exit 0; OWN PR: merge on the release word (...), exit 4; OWN PR: NOT READY <reason>; <reason>..., exit 5;
+// for another account's pull request OWNER MERGE <reason>; <reason>..., exit 3;
+// ERROR: <one line>, exit 1; usage on stderr, exit 2. Every line is printable ASCII, and the reviewer's login and id are
 // never printed: each line has them replaced by <login> and <id>.
 import { execFile, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -47,7 +64,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
-import { trustedHead } from './approved-base.mjs';
+import { VENDOR_TOOLS, trustedHead } from './approved-base.mjs';
 import { identityHits } from './check-envs.mjs';
 import { mergeScope, shown } from './merge-scope.mjs';
 import { writeCommitTree } from './lib/basetree.mjs';
@@ -98,6 +115,11 @@ const disclaimerDropped = (was, now) => {
   if (known.length > 0) return known.some((w) => !(typeof now === 'string' && now.includes(w)));
   return disclaimerLike(was) && now !== was;
 };
+
+/** A last line that withdraws a recorded review, in any formatting. */
+const REVIEW_FAIL = /review[^a-z0-9]+fail/i;
+/** The changes outside entries/ that need no recorded review: prose, and what has a check of its own. */
+const REVIEW_FREE = /^(?:docs\/|sdk\/.*\.md$|vendor\/eve-cyno-host\/|[^/]+\.md$)/;
 
 class Stop extends Error {}
 
@@ -219,6 +241,21 @@ export async function autoMerge(argv, {
   const stop = (why) => { throw new Stop(why); };
   const reasons = [];
   const reason = (r) => { reasons.push(r); say(`REASON ${r}`); };
+  // `own`: the project account's own pull request from a branch of this repository, set in step 1 from the GitHub API alone.
+  let own = false;
+  const third = []; // the ids of the third-party entries in our own pull request
+  let reviewed = false;
+  const unread = []; // <id>@<version> of our own wasm versions with no recorded reading
+  /** The last non-empty line of each project-account comment, oldest first (the issue comments API lists in creation order). */
+  const lastLines = async () => {
+    const cs = await commentsOf(pr, env);
+    if (cs.error) stop(cs.error);
+    return cs.comments.filter((c) => c.login === who.login && c.id === who.id)
+      .map((c) => c.body.split('\n').map((l) => l.trim()).filter(Boolean).at(-1) ?? '');
+  };
+  const notes = [];
+  /** A reason that sends another account's pull request to the owner; for our own one the word to release covers it (a NOTE line). */
+  const covered = (r) => { if (own) { notes.push(r); say(`NOTE ${r}`); } else reason(r); };
   let tmp = null;
 
   try {
@@ -263,6 +300,8 @@ export async function autoMerge(argv, {
     if (d.head.sha !== H) reason(`PR head is not ${H}`);
     if (!isObj(d.head.repo) || d.head.repo.full_name !== REPO) reason(`head repository is not ${REPO}`);
     if (d.user.login !== who.login || d.user.id !== who.id) reason('author is not the project account');
+    // Both come from GitHub's own record of the pull request; a commit's author, a branch name or a title can say anything.
+    own = isObj(d.head.repo) && d.head.repo.full_name === REPO && d.user.login === who.login && d.user.id === who.id;
 
     // 2. The checkout, as RUNBOOK 1.3 and 1.4 leave it; nothing is fetched.
     if (commitOf(repoDir, H, env) !== H) stop(`${H} is not a commit of ${shown(repoDir)} (fetch the pull request head first)`);
@@ -286,10 +325,10 @@ export async function autoMerge(argv, {
     say(`scope ${kind}, ${changed.length} paths changed from the merge base ${MB}`);
     if (kind === 'OWNER') {
       const n = s.owner.length;
-      reason(`scope OWNER ${s.owner.slice(0, SHOWN_PATHS).map(shown).join(' ')}${n > SHOWN_PATHS ? ` ... (${n} paths in all)` : ''}`);
+      covered(`scope OWNER ${s.owner.slice(0, SHOWN_PATHS).map(shown).join(' ')}${n > SHOWN_PATHS ? ` ... (${n} paths in all)` : ''}`);
     }
     if (changed.length === 0) reason('no change');
-    if (kind === 'VENDOR-ONLY') {
+    if (kind === 'VENDOR-ONLY' || (own && changed.some((f) => f.startsWith('vendor/')))) {
       const before = reasons.length;
       if (MB !== B) reason('vendor change not on current base');
       const desk = o['desktop-dir'] ? path.resolve(o['desktop-dir']) : null;
@@ -323,14 +362,34 @@ export async function autoMerge(argv, {
         else say(`vendor check PASS for desktop ${D.slice(0, 12)}`);
       }
     }
+    if (own && changed.some((f) => f.startsWith('vendor/'))) {
+      const beside = VENDOR_TOOLS.filter((t) => changed.includes(t));
+      if (beside.length > 0) reason(`vendor/ changed together with ${beside.join(' ')}`);
+    }
+    // Our own change to a tool, a workflow, a schema or a package file: the checks job ran the pull request's own code, so its green
+    // proves nothing, and a reviewer other than the author must have read <H>.
+    const unproven = own && kind === 'OWNER' ? s.owner.filter((f) => !REVIEW_FREE.test(f)) : [];
+    if (unproven.length > 0) {
+      const last = await lastLines();
+      // Any newer FAIL withdraws the PASS, however it is written and whatever head it names, or none.
+      const newest = last.findLast((l) => l === `REVIEW PASS ${H}` || REVIEW_FAIL.test(l));
+      // The review read <MB>...<H>, on the tools of <MB>: it stands while main has changed nothing of the reviewed kind since.
+      const m = mergeScope({ repoDir, base: MB, head: B, env });
+      if (!m.ok) stop(`merge-scope: ${m.why}`);
+      const moved = m.owner.filter((f) => !REVIEW_FREE.test(f));
+      if (newest === `REVIEW PASS ${H}` && moved.length === 0) reviewed = true;
+      else if (newest === `REVIEW PASS ${H}`) {
+        reason(`independent review of ${H} is stale: main changed ${moved.slice(0, SHOWN_PATHS).map(shown).join(' ')} since the merge base`);
+      } else reason(`independent review of ${H} not recorded (a project-account comment whose last line is REVIEW PASS ${H})`);
+    }
 
     // 4. First party: every changed entry, at <H> and at the merge base; and main has not changed it since the merge base, so the
     //    merge takes <H>'s entry as checked here. A removal is never merged without the owner: check.mjs review flags it only under
     //    --author (C14), which step 6 does not pass; the CI checks job refuses it too (C8, a merged version removed). Review mode
     //    never runs C8, so the version rules run here on every entry that is at both; and a change to `source` or `provenance` (the
-    //    entry schema holds both at its top level only; wasm-check rebuilds from that source) or a dropped disclaimer goes to the owner.
+    //    entry schema holds both at its top level only; wasm-check rebuilds from that source) or a dropped disclaimer is a reason.
     for (const f of changed) {
-      if (f === 'revoked.json') { reason('revocation'); continue; }
+      if (f === 'revoked.json') { covered('revocation'); continue; }
       const m = /^entries\/(.+)\.json$/.exec(f);
       if (!m || m[1].includes('/')) continue;
       const read = (rev) => {
@@ -345,14 +404,14 @@ export async function autoMerge(argv, {
       const atMB = b === null ? null : b.entry?.firstParty === true;
       const id = shown(m[1]);
       if (atH === null && atMB !== null) reason(`entry removed ${id}`);
-      else if (atH !== true || atMB === false) reason(`third-party entry ${id}`);
+      else if (atH !== true || atMB === false) { third.push(id); covered(`third-party entry ${id}`); }
       if (MB !== B && blobIdAt(repoDir, B, f, env) !== blobIdAt(repoDir, MB, f, env)) reason(`entry changed on the base since the branch point ${id}`);
       if (h === null || b === null) continue;
       const he = h.entry ?? {};
       const be = b.entry ?? {};
       if (h.entry === null || b.entry === null || checkVersionRules(he, be).length > 0) reason(`version rules ${id}`);
-      if (!sameEntry(he.source, be.source)) reason(`source changed ${id}`);
-      if (!sameEntry(he.provenance, be.provenance)) reason(`provenance changed ${id}`);
+      if (!sameEntry(he.source, be.source)) covered(`source changed ${id}`);
+      if (!sameEntry(he.provenance, be.provenance)) covered(`provenance changed ${id}`);
       if (atH === true && disclaimerDropped(be.description, he.description)) reason(`disclaimer dropped ${id}`);
     }
 
@@ -392,15 +451,14 @@ export async function autoMerge(argv, {
       } else stop(`check.mjs review gave no verdict this tool reads (exit ${c.code})`);
       for (const x of classes ?? []) {
         if (ALLOWED.has(x) || (x === 'maintenance' && kind === 'VENDOR-ONLY')) continue;
-        if (x !== 'wasm') { reason(`class ${x}`); continue; }
-        if (!o['wasm-comments']) { reason('class wasm (--wasm-comments not given)'); continue; }
+        if (x !== 'wasm') { covered(`class ${x}`); continue; }
+        if (!o['wasm-comments']) {
+          covered('class wasm (--wasm-comments not given)');
+          if (!own) continue; // our own pull request: the comments are read all the same, for a FAIL and a missing reading
+        }
         const flagged = lines.map((l) => /^FLAG wasm C10 (\S+) (\S+): /.exec(l)).filter(Boolean).map((m) => ({ id: m[1], version: m[2] }));
         if (flagged.length === 0) { reason('class wasm (no FLAG wasm line to match)'); continue; }
-        const cs = await commentsOf(pr, env);
-        if (cs.error) stop(cs.error);
-        // The last non-empty line of each project-account comment, oldest first (the issue comments API lists in creation order).
-        const mine = cs.comments.filter((x2) => x2.login === who.login && x2.id === who.id)
-          .map((x2) => x2.body.split('\n').map((l) => l.trim()).filter(Boolean).at(-1) ?? '');
+        const mine = await lastLines();
         for (const f of flagged) {
           const t = /^[a-z0-9.-]+$/.test(f.id) ? (() => { try { return fs.readFileSync(path.join(TH, 'entries', `${f.id}.json`), 'utf8'); } catch { return null; } })() : null;
           const e = t === null ? null : parseJson(t);
@@ -410,7 +468,12 @@ export async function autoMerge(argv, {
           const head = `${f.id}@${f.version}`;
           const newest = mine.findLast((l) => WASM_VERDICT.exec(l)?.[1] === head);
           if (!sha || newest !== `WASM-CHECK PASS ${head} sha256 ${sha}`) {
-            reason(`class wasm (no WASM-CHECK PASS comment for ${shown(f.id)}@${shown(f.version)})`);
+            const at = `${shown(f.id)}@${shown(f.version)}`;
+            // A FAIL, NOT FIRST PARTY or ERROR line is a failed check, whoever opened the pull request; a missing reading is not.
+            // NOT FIRST PARTY says only that wasm-check does not read it: for a third-party entry the owner does.
+            const unjudged = newest === undefined || newest.startsWith('WASM-CHECK PASS ') || (third.includes(shown(f.id)) && newest.startsWith('NOT FIRST PARTY '));
+            (sha && unjudged ? covered : reason)(`class wasm (no WASM-CHECK PASS comment for ${at})`);
+            unread.push(at);
           }
         }
       }
@@ -421,6 +484,18 @@ export async function autoMerge(argv, {
     if (id.error) stop(id.error);
     if (id.paths.length || id.files.length || id.commits.length) reason(`reviewer identity written at ${H}`);
 
+    // Our own pull request: what is left is either something to fix or the owner's word to release. Neither asks him for a phrase or a
+    // hash. A third-party entry in it is read by the owner first (POLICY.md "Human review"); that waives no other check.
+    if (own && reasons.length > 0) {
+      say(`OWN PR: NOT READY ${reasons.join('; ')}`);
+      return 5;
+    }
+    if (own && notes.length > 0) {
+      say(`OWN PR: merge on the release word (checks green for ${H} onto ${B}${reviewed ? ', independent review recorded' : ''}`
+        + `${third.length > 0 ? `, after the owner has read the third-party entry ${third.join(' ')}` : ''}`
+        + `${unread.length > 0 ? `, after the R2 and R3 reading of ${unread.join(' ')} is recorded in a comment` : ''})`);
+      return 4;
+    }
     if (reasons.length === 0 && (kind === 'ENTRIES-ONLY' || kind === 'VENDOR-ONLY')) {
       say(`AUTO-MERGE ALLOWED ${H} onto ${B} (${kind})`);
       return 0;

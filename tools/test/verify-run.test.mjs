@@ -397,7 +397,7 @@ const stops = (r, verdict) => {
   assert.equal(r.code, 1, r.text);
   assert.match(r.lines.at(-2), /^verify-run (FAIL|ERROR): /, r.text);
   assert.match(r.lines.at(-2), verdict, r.text);
-  assert.match(r.lines.at(-1), new RegExp(`^NO APPROVAL: .*stop.*agree failed ${BREV}`), r.text);
+  assert.match(r.lines.at(-1), new RegExp(`^NO APPROVAL: .*stop; the owner decides, and only his yes, in his own words, lets --owner-agreed ${BREV} go on`), r.text);
   assert.doesNotMatch(r.text, /A UNVERIFIED|A FAILED|^RANGE |^compare /m);
 };
 const MIRROR_503 = (rs) => { rs[`GET ${R}/environments/mirror`] = { stderr: 'gh: Service Unavailable (HTTP 503)\n', exit: 1 }; };
@@ -433,7 +433,7 @@ describe('approved-base recovery (verify-run read-only for <A>)', () => {
     const unlisted = [...RAN, step('Set up Node', 3, 'completed', 'failure')];
     for (const steps of [setup, checkout, unlisted]) {
       const r = await ab({ spec: failedIn(steps) });
-      stops(r, new RegExp(`run 4300 .*its upload never started \\(status completed, conclusion failure\\).*the owner decides \\(agree failed ${BREV}\\)`));
+      stops(r, new RegExp(`run 4300 .*its upload never started \\(status completed, conclusion failure\\).*the owner decides \\(his yes to going on from ${BREV}\\)`));
       assert.doesNotMatch(r.lines.at(-2), /wait/, r.text);
     }
     goesOn(await ab({ spec: failedIn(setup), ownerAgreed: BREV }), 'A FAILED', /its upload never started/);
@@ -528,7 +528,7 @@ describe('approved-base recovery (verify-run read-only for <A>)', () => {
     // A job of the later run that cannot be read may be an upload that started: no wait, the owner decides.
     const unread = (rs) => { rs[JOBS(4300)] = { stdout: [{ total_count: 3, jobs: [...jobs(4300, [['check', 'success'], ['sign', 'success']])[0].jobs, 'garbage'] }] }; };
     const r = await ab({ spec: waiting(['upload', 'success', 1, { steps: uploadSteps('completed', 'success') }]), patch: unread });
-    stops(r, /run 4300 .*one of its jobs cannot be read, so its upload may have started: stop; the owner decides \(agree failed /);
+    stops(r, /run 4300 .*one of its jobs cannot be read, so its upload may have started: stop; the owner decides \(his yes to going on from /);
   });
   test('AB-recover-c-newer-running: a newer run whose upload is in progress: A UNVERIFIED', async () => {
     const spec = { newer: [newerRun([['check', 'success'], ['sign', 'success'], ['upload', null, 1, { status: 'in_progress', steps: uploadSteps('in_progress') }]])] };

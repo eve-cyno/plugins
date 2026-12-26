@@ -6,8 +6,8 @@
 //   SCOPE ENTRIES-ONLY (exit 0): every change from <base> to <head> is an added or changed regular file (mode 100644, before and
 //     after) named revoked.json or entries/<id>.json, with <id> a plugin id (the vendored host's isPluginId, the grammar C2 applies).
 //   SCOPE OWNER <names> (exit 3): anything else, named: a path outside those names (entries/.gitattributes and entries/.gitkeep
-//     included), a deletion, a link, a submodule, an executable file, a mode or type change. The owner reads those changes in the
-//     pull request before he says "merge"; a green job proves nothing about them.
+//     included), a deletion, a link, a submodule, an executable file, a mode or type change. Somebody reads those changes before
+//     the merge (RUNBOOK "Roles": the owner, or an independent reviewer of our own ones); a green job proves nothing about them.
 //   SCOPE UNREAD <names> (exit 4, only with --read <H>): an owner path of <head> that the owner did not read at <H> (step 1.5a, after
 //     the merge): <head> does not hold the object <H> names at that path (a file main changed too, a path only the merge commit
 //     holds), or <H> holds it as the merge base of <base> and <H> did, so the compare view <merge base>...<H> of step 1.4a never
