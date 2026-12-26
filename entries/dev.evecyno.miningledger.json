@@ -13,6 +13,46 @@
   "source": null,
   "versions": [
     {
+      "version": "0.4.2",
+      "released": "2026-12-26",
+      "changes": "Amounts below 5,000 ISK show as thousands: 950 ISK reads \"0.95 k\". They read \"0.00 M\" before.",
+      "engines": "^1.4",
+      "permissions": {
+        "gameEvents": [
+          "mining"
+        ],
+        "files": true,
+        "storage": {
+          "quotaMB": 1
+        },
+        "network": [
+          "https://data.eve-cyno.dev"
+        ],
+        "characters": "all"
+      },
+      "url": "https://downloads.eve-cyno.dev/plugins/dev.evecyno.miningledger/0.4.2/dev.evecyno.miningledger-0.4.2.zip",
+      "sha256": "9e3dfb83f1ffb3177e6bd0c014ecebf46ebc86023658ee181c1bd5669e7afeff",
+      "size": 163338,
+      "screenshots": [
+        {
+          "path": "shots/01-session.webp",
+          "caption": "Mining Ledger totals your session for each pilot and shows what the haul reprocesses into.",
+          "width": 820,
+          "height": 658,
+          "size": 42034,
+          "sha256": "64890a9faae0672590b886b522478b21d954e4435937bcb01446413bad15bbd9"
+        },
+        {
+          "path": "shots/02-ores.webp",
+          "caption": "Open a pilot to see each ore: units, volume, ISK and the products it reprocesses into.",
+          "width": 820,
+          "height": 844,
+          "size": 60874,
+          "sha256": "8a6755ab4e62c54ca4bc7a6ab6de7d8e8dc1edb76259f8583a301cb762412fbc"
+        }
+      ]
+    },
+    {
       "version": "0.4.1",
       "released": "2026-12-22",
       "changes": "Mining Ledger now shows what your ore reprocesses into: a table with each product, its quantity, unit price and ISK, the same list under each ore of a pilot, and product rows at the end of the CSV. The Reprocessed value now assumes the full yield with the RX-804 implant (90.63 %, was 87.14 %), so it is higher than before for the same ore.",

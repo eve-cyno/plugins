@@ -13,6 +13,57 @@
   "source": null,
   "versions": [
     {
+      "version": "0.2.2",
+      "released": "2026-12-26",
+      "changes": "Amounts round before they choose their unit: 999,950 reads \"1.0m\", not \"1000.0k\". Ship data of 17 December.",
+      "engines": "^1.28",
+      "permissions": {
+        "characters": "selected",
+        "esi": [
+          "esi-location.read_location.v1",
+          "esi-location.read_online.v1",
+          "esi-ui.write_waypoint.v1"
+        ],
+        "logs": [
+          "chatlogs"
+        ],
+        "data": [
+          "sde.universe"
+        ],
+        "clipboard": [
+          "read"
+        ],
+        "notifications": true,
+        "services": {
+          "evecyno.map": "^1"
+        },
+        "network": [
+          "https://data.eve-cyno.dev"
+        ]
+      },
+      "url": "https://downloads.eve-cyno.dev/plugins/dev.evecyno.intel/0.2.2/dev.evecyno.intel-0.2.2.zip",
+      "sha256": "023496510f66b9050df83a38fc98132fa6353c51868a0c10893af36822119db3",
+      "size": 473055,
+      "screenshots": [
+        {
+          "path": "shots/01-feed.webp",
+          "caption": "Paste intel lines and the feed lists each report with its system, count and ships.",
+          "width": 760,
+          "height": 380,
+          "size": 23464,
+          "sha256": "3779eca73411f05992ad0099fca846475b85700e7ea96873949a411f7e3222fc"
+        },
+        {
+          "path": "shots/02-map.webp",
+          "caption": "Every report is a ring on the map at its system, so you see where the threat is.",
+          "width": 1000,
+          "height": 700,
+          "size": 31698,
+          "sha256": "d35cb8d492e789b2791f7e5e1112f688c04f0333f06fe479edeca6175611bc79"
+        }
+      ]
+    },
+    {
       "version": "0.2.1",
       "released": "2026-12-16",
       "changes": "A gate snapshot counts as old after 4 minutes, not 10; Marketplace screenshots.",

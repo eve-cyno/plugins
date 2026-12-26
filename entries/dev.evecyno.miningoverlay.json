@@ -13,6 +13,55 @@
   "source": null,
   "versions": [
     {
+      "version": "0.1.6",
+      "released": "2026-12-26",
+      "changes": "Ship data of 17 December: the mining hold of the Perseverance is 28,000 m3 (was 21,000).",
+      "engines": "^1.29",
+      "permissions": {
+        "gameEvents": [
+          "mining",
+          "notice"
+        ],
+        "overlays": true,
+        "hotkeys": true,
+        "characters": "all",
+        "optional": {
+          "esi": [
+            "esi-location.read_ship_type.v1"
+          ]
+        }
+      },
+      "url": "https://downloads.eve-cyno.dev/plugins/dev.evecyno.miningoverlay/0.1.6/dev.evecyno.miningoverlay-0.1.6.zip",
+      "sha256": "f85dc8c7dc3f174397bd026aaffa8e31f503ad7ccafdbb37aa943a53339670c5",
+      "size": 172132,
+      "screenshots": [
+        {
+          "path": "shots/01-overlay.webp",
+          "caption": "The overlay shows one row per mining pilot: state, yield and how full the hold is.",
+          "width": 640,
+          "height": 400,
+          "size": 9288,
+          "sha256": "2bed2df0c2a2dd42ee53fc0e2f4b028b492aac269c5bb0c43344b647675a6948"
+        },
+        {
+          "path": "shots/02-hulls.webp",
+          "caption": "Pick a hull for each pilot so that the overlay can estimate how full the hold is.",
+          "width": 760,
+          "height": 737,
+          "size": 46618,
+          "sha256": "f3172bae73373be0e3d1334712020fe091b5a19d0ebdaf30b200106f98855615"
+        },
+        {
+          "path": "shots/03-overlay-window.webp",
+          "caption": "Place the overlay in any screen corner, then set its size, opacity and density.",
+          "width": 760,
+          "height": 491,
+          "size": 19910,
+          "sha256": "37cbaada4455e6c2fb18abee6ff7855bc6f73f37470324b42aea439032eb026a"
+        }
+      ]
+    },
+    {
       "version": "0.1.5",
       "released": "2026-12-19",
       "changes": "Hotkeys are recorded by pressing them: press Record (or Change), then the key combination; Esc cancels, the x removes it. A chord the other hotkey already holds is refused. No chord is typed and none is set by default.",
