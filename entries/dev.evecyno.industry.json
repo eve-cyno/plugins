@@ -13,6 +13,67 @@
   "source": "https://github.com/eve-cyno/eve-cyno-data",
   "versions": [
     {
+      "version": "0.7.7",
+      "released": "2026-12-26",
+      "changes": "A project has one total: Build or buy, Review, the project card and the line after a re-price show the same amount. It includes the reaction formulas you have to buy and the minimum reward of small hauling contracts. Cards of existing projects change when you re-price or re-plan them, and the first re-price can raise the total. A reaction fully covered by stock no longer adds its formula. Build or buy and Review name what the total leaves out: formulas without a sell order, or all formulas when your blueprints could not be read from Assets. A formula in a corporation hangar still counts as one to buy. \"Your stock covers\" showed too small an amount when stock covered part of a material. When Assets does not answer, a project keeps its total and prices, and Industry says so. \"Longest chain\" on Review equals \"Done in\" on Build or buy. Review opens faster on large plans. Game data of 17 December: 33 new blueprints, and corrected materials for nine navy Synchronizers.",
+      "engines": "^1.33",
+      "permissions": {
+        "characters": "all",
+        "esi": [
+          "esi-skills.read_skills.v1"
+        ],
+        "storage": {
+          "quotaMB": 20
+        },
+        "data": [
+          "market.hubs"
+        ],
+        "services": {
+          "assets.stock": "^1",
+          "assets.industry": "^1"
+        },
+        "optional": {
+          "esi": [
+            "esi-universe.read_structures.v1",
+            "esi-corporations.read_structures.v1",
+            "esi-assets.read_corporation_assets.v1",
+            "esi-markets.structure_markets.v1",
+            "esi-location.read_location.v1"
+          ],
+          "notifications": true
+        }
+      },
+      "url": "https://downloads.eve-cyno.dev/plugins/dev.evecyno.industry/0.7.7/dev.evecyno.industry-0.7.7.zip",
+      "sha256": "bcb02de0c0ad8890e2673fb89d6a30de19ada8fc0ef0a3ea1782a3a09536aa25",
+      "size": 9968637,
+      "screenshots": [
+        {
+          "path": "shots/01-what.webp",
+          "caption": "Start a project by naming what you want to build, or paste a list.",
+          "width": 1272,
+          "height": 560,
+          "size": 22292,
+          "sha256": "6763b4988fc26d5674b2af9f5abd0b61c2c0d2162d60ff15260b654528ee5b1c"
+        },
+        {
+          "path": "shots/02-build-or-buy.webp",
+          "caption": "See the whole plan on one time lane, change the pace or the longest job, and build or buy each group.",
+          "width": 1272,
+          "height": 606,
+          "size": 82212,
+          "sha256": "4b385f3be491816fe65789174701952fd8891a76745ef0f0a92cd70d3babf682"
+        },
+        {
+          "path": "shots/03-materials.webp",
+          "caption": "See everything still to buy, priced from your market, and copy it as a multibuy.",
+          "width": 1260,
+          "height": 750,
+          "size": 39978,
+          "sha256": "8774476aedd53686fe18e3b82c6ba460a429bc4c4c36f48a707dcbb606d6ff98"
+        }
+      ]
+    },
+    {
       "version": "0.7.6",
       "released": "2026-12-24",
       "changes": "Build or buy says what it is loading or working out, and on the first load it counts the prices read so far. Large plans no longer stall while prices arrive. Table rows are separated by thin lines, and the view switch stays at the top while you scroll. The cheaper of Build and Buy is marked green, light green when the home market holds only part of the quantity at a good price. A plan that needs more than 5,000 jobs says so and what to do, instead of \"The plan could not be read\". When a change fails, a message offers Retry.",
