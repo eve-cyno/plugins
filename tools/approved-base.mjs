@@ -17,7 +17,7 @@
 //   git status, untracked files included, and no tracked file marked assume-unchanged or skip-worktree in git ls-files -v): <A>
 //   must be its HEAD <T>, else NO APPROVAL before the compare request (or, with --repo-dir, the recovery below; line
 //   A MATCHES TRUSTED HEAD when it is); a dirty or unreadable trusted worktree is an ERROR before any request; a FIRST PUBLISH prints
-//   TRUSTED HEAD <T> (that <T> is <X>, the newest commit read in full, stays the owner's check). The CI callers pass no trusted worktree.
+//   TRUSTED HEAD <T> (that <T> is <X>, the newest commit the owner read whole, stays the owner's check). The CI callers pass no trusted worktree.
 // The reviewer is the only required reviewer of environment index, read now from GitHub (tools/lib/reviewer.mjs); no login or id is
 // written in the repository, and this tool prints neither. Fail closed: any request that fails, a list that did not come back whole,
 // or an environment that does not name exactly one reviewer is an ERROR, never "no approved run".
@@ -43,7 +43,7 @@
 //   exists at --ledger; the flag names <T> exactly; <A> is an ancestor of <T> and not <T>; job upload of <A>'s workflow
 //   (.github/workflows/<wf> at <A>, read in --repo-dir with tools/lib/yamlsub.mjs) needs job sign, the shape before the plugins flow;
 //   <B> descends from <T> (or is <T>). It prints ROLLOUT <A> <T>, NO LEDGER <the --ledger path it checked> and a line that <T> is the merge the
-//   owner read in full, still checks
+//   owner read whole, still checks
 //   compare <A>...<B> (<A> is an ancestor of <T>, <T> of <B>: no conflict) and reads the range and the compare view from <T>:
 //   <T>...<B>. A failed condition is NO APPROVAL (a workflow at <A> that cannot be read or told apart: ERROR); so is the flag when it
 //   does not apply (<A> is <T>, or no <A>). Once a ledger exists or a run of the new shape is <A>, it never applies again.
@@ -399,7 +399,7 @@ export async function approvedBase({ runId, env, repoDir = null, trustedDir = nu
         const r = rolloutBootstrap({ run, A, T, B, rollout, env, repoDir, ledger });
         if (r.stop) return done(1, r.stop);
         lines.push(`ROLLOUT ${A} ${T}`, `NO LEDGER ${shown(ledger)}: checked, no file there`,
-          `T ${T} is the merge the owner read in full ("read in full ${T}")`);
+          `T ${T} is the merge the owner read whole`);
         base = T;
       } else if (T !== null && A === T) {
         lines.push('A MATCHES TRUSTED HEAD');
@@ -439,7 +439,7 @@ export async function approvedBase({ runId, env, repoDir = null, trustedDir = nu
     if (T !== null) lines.push(`TRUSTED HEAD ${T}`);
     return done(3, "FIRST PUBLISH: no other run of publish.yml or resign.yml has an approval of index by the environment's reviewer and "
       + 'a successful sign job. Treat <B> as a first publish only while the trusted worktree\'s commit is <X>, the newest commit you read '
-      + 'in full, and no index head was ever published (the verified-run ledger of ruling R11, '
+      + 'whole, and no index head was ever published (the verified-run ledger of ruling R11, '
       + '~/.local/state/eve-cyno/plugins-verified.tsv, has no line); otherwise this is NO APPROVAL (runs or approvals may have been deleted).');
   } catch (e) {
     return done(1, `ERROR: ${oneLine(e && e.error ? e.error : e)}`);

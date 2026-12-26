@@ -4,8 +4,9 @@ How the index at `plugins.eve-cyno.dev` is published, re-signed, revoked and rep
 run. The workflows are `.github/workflows/publish.yml`, `resign.yml` and `check.yml`; `tools/lib/wfrules.mjs` holds their
 rules (C-WF1 to C-WF13; `tools/test/workflows.test.mjs` tests them).
 
-One flow, per release: the coordinator merges a project pull request on `AUTO-MERGE ALLOWED`, or, for an own entry or vendor pull
-request ("Roles"), on the owner's word to push or release (any other pull request on the owner's "merge"), dispatches the run, and hands the owner its approval message with two links; the owner opens both and approves
+One flow, per release: the coordinator merges an own pull request ("Roles") on `AUTO-MERGE ALLOWED` or on the owner's word to
+release (any other pull request on the owner's "merge", "Publishing" step 4a), dispatches the run, and hands the owner its approval
+message with two links; the owner opens both and approves
 `index` and `mirror` in one dialog on his phone; after the run the coordinator runs `tools/verify-run.mjs` and moves the trusted
 worktree. "What the owner still does" (near the end) lists his part in one place.
 
@@ -13,32 +14,41 @@ Roles:
 
 - **The owner** (his own GitHub account) is the **only required reviewer** of the environments `index` and `mirror`, and approves
   only from GitHub Mobile, after the steps in "Before every index and mirror approval"; the coordinator's approval message carries
-  the two links he opens first (step 5). He decides every merge that `tools/auto-merge.mjs` does not allow, except that of an own
-  pull request (below): a third-party entry, a tool, workflow, `package*.json` or schema change, a revocation, and every other
-  `OWNER MERGE` verdict. Such a pull request is merged only after he has said "merge" for its head commit (all 40 hex digits of it, "Publishing" step 1.4a); the coordinator then
-  makes the local merge and the push of "Publishing" step 1, and `tools/merge-scope.mjs` decides how much of the pull request he
-  reads first. `merge-scope` does not look for the owner's own login or numeric id, which `tools/check-envs.mjs` refuses anywhere in
-  the history or tree (step 1.5a); before he says "merge" the owner or the coordinator also greps the pull request (commit messages,
-  authors, every changed file) for that identity.
-- **An own pull request** is an entry or vendor pull request the project account opened itself (a first-party release, the
-  coordinator's own pull request): `merge-scope` prints `SCOPE ENTRIES-ONLY` or `SCOPE VENDOR-ONLY` for it, it changes only
-  first-party entries or `vendor/`, and its author is the required reviewer of environment `index`. For it the owner's word to push
-  or release, said in the coordinator's chat, replaces the "merge" with 40 hex digits. The coordinator still runs every check of
-  "Publishing" step 1 (head `<H>`, the newest `check.yml` run, `FETCH_HEAD`, `main` = `origin/main` = `<B>`, 4a, the merge
-  commit's parents, the tree equal to `pull/<n>/merge`, 5a with `--read`, `tools/check-envs.mjs`) before it pushes, and for a
-  version with `wasm: true` it does the R2 and R3 reading itself ("First-party WebAssembly") and records it in a pull request
-  comment. `AUTO-MERGE ALLOWED` works as before. A third-party pull request, a pull request that changes `tools/`, `.github/`,
-  `docs/` or anything outside `entries/` and `revoked.json`, a revocation, and a third party's change to a first-party entry stay
-  with the owner's "merge" and the 40 hex digits. The approval of `index` and `mirror` on GitHub Mobile for every publish run,
-  and every step of "Before every index and mirror approval", stay as written.
+  the two links he opens first (step 5). He says when an own pull request (below) is released, and he decides every merge that
+  `tools/auto-merge.mjs` answers with `OWNER MERGE`: a pull request of another account or from a fork, and a third-party entry,
+  whoever opened the pull request. Such a pull request is merged only after he has said "merge" for its head commit (all 40 hex
+  digits of it, "Publishing" step 1.4a); the coordinator then makes the local merge and the push of "Publishing" step 1, and
+  `tools/merge-scope.mjs` decides how much of the pull request he reads first. `merge-scope` does not look for the owner's own login
+  or numeric id, which `tools/check-envs.mjs` refuses anywhere in the history or tree (step 1.5a); before he says "merge" the owner
+  or the coordinator also greps the pull request (commit messages, authors, every changed file) for that identity.
+- **An own pull request** is any pull request whose author, in GitHub's own record (login and id, read from the API), is the required
+  reviewer of environment `index` (the project account), and whose head repository is `eve-cyno/plugins`, not a fork. Commit
+  names, branch names and titles never count. It covers entries with `wasm: true`, plugins with a revoked version, our own
+  revocations, `vendor/`, and changes to `tools/`, `.github/`, `docs/` and `sdk/`. **The owner's word to release or push it, said in
+  the coordinator's chat, is enough.** He is never asked for a typed phrase or a commit hash. One exception: a third-party entry
+  inside an own pull request keeps the strict path (POLICY.md "Human review").
+  What must hold before the merge is the coordinator's work, not the owner's:
+  - every check of "Publishing" step 1 (head `<H>`, the newest `check.yml` run, `FETCH_HEAD`, `main` = `origin/main` = `<B>`, 4b, the
+    merge commit's parents, the tree equal to `pull/<n>/merge`, 5a with `--read`, `tools/check-envs.mjs`);
+  - for a change to a tool, a workflow, a schema or a package file (anything outside `entries/`, `revoked.json`, `docs/`, `sdk/`,
+    `vendor/eve-cyno-host/` and the root's `*.md`): **an independent review on record**. A reviewer that did not write the change
+    reads all of `<MB>...<H>`, and the coordinator posts the result as a pull request comment whose last line is
+    `REVIEW PASS <H>` or `REVIEW FAIL <H>` (all 40 hex digits). Without the `PASS` for that head the tool says `NOT READY`. The green
+    `checks` job proves nothing there: it ran the pull request's own code;
+  - for a version with `wasm: true`: the R2 and R3 reading, done by the coordinator and recorded in a comment ("First-party
+    WebAssembly").
+  The approval of `index` and `mirror` on GitHub Mobile for every publish run, and every step of "Before every index and mirror
+  approval", stay as written.
 - 2026-12-12, owner decision: the rule that the owner types "merge <40 hex head>" is dropped for an own pull request. His words:
   "wypierdol ta zasade merge costam costam, jak mowie ze cos masz wypushowac to lecisz z pushem" (drop the rule about "merge"
   and the hash; when he says to push something, the coordinator merges and pushes).
+- 2026-12-26, owner decision: that covers every own pull request, changes to tools, workflows and documents and revocations
+  included, and the typed "read in full" phrase is dropped too. The exceptions this file kept until then are gone.
 - **The coordinator** (an agent) runs `tools/check-envs.mjs`, `tools/approved-base.mjs`, `tools/merge-scope.mjs`,
   `tools/auto-merge.mjs`, `tools/check-workflows.mjs`, `tools/wasm-check.mjs`, `tools/verify-run.mjs` and local verifications,
   always from the trusted worktree (below), and hands their output to the owner. It merges a pull request without the owner's
-  "merge" only when `tools/auto-merge.mjs` printed `AUTO-MERGE ALLOWED` for that head ("Publishing", step 1.4b) or the pull request
-  is an own one and the owner has told it to push or release it (above), and never another one the tool sent to the owner,
+  "merge" only when `tools/auto-merge.mjs` printed `AUTO-MERGE ALLOWED` for that head ("Publishing", step 1.4b), or `OWN PR: merge on
+  the release word` and the owner has told it to release or push it (above); never on `OWNER MERGE` or `OWN PR: NOT READY`,
   whatever else the tools print. It dispatches `publish.yml` (both targets) and `resign.yml`, announcing
   each run to the owner with its run id and the tools' output. After a run it runs `tools/verify-run.mjs` and, on `VERIFIED`, moves
   the trusted worktree to the run's commit (below). It sets secrets only with the commands of "Secrets and variables", which move
@@ -61,26 +71,27 @@ older signed state is served), and the defense is the signed head with REPLAYED 
 **The trusted worktree.** A pull request or a run's commit can change the tools themselves, so a tool run from the checkout under
 review prints whatever that change wants (a `tools/check.mjs` that never names `maintenance`, say). The coordinator therefore runs
 every `node` command of this runbook that a merge or an approval rests on from `../eve-cyno-plugins-trusted`, a worktree beside
-its checkout at a commit whose code the owner has read: `<A>` (step 2 of "Before every index and mirror approval"), or, until the
-first production run whose `sign` and `upload` succeeded, `<X>`, the commit the owner last said "read in full" for (the newest
-`read in full <X>` record, "Before every index and mirror approval", step 3; "Owner steps before the first production publish", step 0,
+its checkout at a commit whose code was reviewed before its merge: `<A>` (step 2 of "Before every index and mirror approval"), or, until the
+first production run whose `sign` and `upload` succeeded, `<X>`, the commit the owner last read whole (the newest
+reading record, "Before every index and mirror approval", step 3; "Owner steps before the first production publish", step 0,
 which comes before the first merge and the first tool run). The
 commands are written for a shell in `<checkout>`: `node ../eve-cyno-plugins-trusted/tools/...` runs the trusted copy, and the
 checkout under review is only ever named as `--repo-dir`, `--dir` or `--repo`, never run. The worktree has its own
 `npm ci --ignore-scripts` and is never edited. **No npm command ever runs in `<checkout>`** (the working checkout where merges
 happen). The tools import `ajv` and `semver` from the `node_modules` beside them, which git ignores, so neither `rev-parse HEAD`
-nor `status --porcelain` proves those packages: only an `npm ci --ignore-scripts` from a lock the owner read does. An npm command
+nor `status --porcelain` proves those packages: only an `npm ci --ignore-scripts` from a reviewed lock does (a lock change carries
+a recorded independent review, "Roles", or is a third party's that the owner read). An npm command
 in `<checkout>` installs or runs what the commit checked out there names (its lock file, its scripts), a commit under review
-included. `npm ci` runs only in the trusted worktree (with `--ignore-scripts`, after the owner read the lock) and in throwaway worktrees
-of this repository, on the workstation, such as the one a change is made and tested in. It moves only to a commit the owner has read: never to the commit under review while
-he reads it (the vendor check of "Owner steps before the first production publish", step 0.2, reads that commit's tree from the
-unmoved worktree). To set it up at `<X>`, and to move it to a later commit read in full once the coordinator has recorded the
-owner's `read in full` message (step 4 of "Before every index and mirror approval"):
+included. `npm ci` runs only in the trusted worktree (with `--ignore-scripts`, from a reviewed lock) and in throwaway worktrees
+of this repository, on the workstation, such as the one a change is made and tested in. It moves only to a commit that `verify-run` passed or the owner read whole: never to the commit under review
+(the vendor check of "Owner steps before the first production publish", step 0.2, reads that commit's tree from the
+unmoved worktree). To set it up at `<X>`, and to move it to a later commit the owner read whole once the coordinator has recorded
+that reading (step 4 of "Before every index and mirror approval"):
 
 ```
 git -C <checkout> worktree add --detach ../eve-cyno-plugins-trusted <X>   # once
 git -C ../eve-cyno-plugins-trusted checkout -q --detach <commit>          # each later move
-(cd ../eve-cyno-plugins-trusted && npm ci --ignore-scripts)               # after the owner read package.json and the lock there
+(cd ../eve-cyno-plugins-trusted && npm ci --ignore-scripts)               # from a reviewed package.json and lock
 git -C ../eve-cyno-plugins-trusted rev-parse HEAD                         # must print that commit
 git -C ../eve-cyno-plugins-trusted status --porcelain                     # must print nothing
 ```
@@ -93,10 +104,10 @@ the live catalog equals `<B>`'s tree; `verify-live --target production` exits 0 
 `~/.local/state/eve-cyno/plugins-verified.tsv` takes a new line. The tool runs none of the moves: it prints them
 (`Move the trusted worktree to <B> (docs/RUNBOOK.md); this tool runs none of these:`), and the coordinator runs exactly those
 lines: `checkout -q --detach <B>`, then, only if it printed `package-lock.json changed in <T>...<B>`, `(cd <w> && npm ci
---ignore-scripts)` once the owner has read `package.json` and the lock there (a `package*.json` change is never an auto-merge, so
-he read it before he said "merge"), then `rev-parse HEAD` (must print `<B>`) and
+--ignore-scripts)` once the coordinator has found the review of that `package*.json` change on its pull request (`REVIEW PASS <H>` on
+an own one, the owner's "merge" on any other; without it, no `npm ci` and no move), then `rev-parse HEAD` (must print `<B>`) and
 `status --porcelain` (must print nothing). `<B>` is the next `<A>`. The tool does not prove `node_modules`: the worktree's own
-`npm ci --ignore-scripts`, after the owner read the lock, does.
+`npm ci --ignore-scripts`, from a reviewed lock, does.
 
 **Hard rule.** No private key, passphrase or token is ever put in an argument list, an output, a file an agent writes, a log or a
 message. The commands of "Secrets and variables" move each value on stdin only. This is a rule of conduct, not a barrier: "One
@@ -322,8 +333,8 @@ Result: 2026-11-19, on `target: test` run 44491400412 (commit `6925bbf`) waiting
 This comes before **every** approval of `index` and `mirror`: both workflows, both targets (a `target: test` run has a `mirror`
 approval only). A production run asks for both at the same time, and the owner approves both in one dialog (step 7), after one
 reading. The coordinator runs steps 1 to 3, its part of step 4 (the vendor check, the record and the move) and step 6, and hands
-over their output; in step 4, a first publish only or a repair after `NOT A FIRST PUBLISH`, the owner reads `<B>` in full and
-says "read in full <B>". The owner opens the two links of step 5 in a browser, reads what `RANGE OWNER` names and, when step 2 printed a `NOTE third-party entries in range`
+over their output; in step 4, a first publish only or a repair after `NOT A FIRST PUBLISH`, the owner reads all of `<B>` and
+says so. The owner opens the two links of step 5 in a browser, reads what `RANGE OWNER` names and, when step 2 printed a `NOTE third-party entries in range`
 line or the range changes `revoked.json`, those entries and the revocations in the run summary and the pull request; he approves
 only from GitHub Mobile. `<B>` is the run's single commit (`github.sha`, shown on the
 run page).
@@ -383,7 +394,7 @@ run page).
    added `on: push`) is never `<A>`, but it is still reviewed: with an approved `index` and a successful `sign` it sets `NOT A
    FIRST PUBLISH`, and a run whose attempts cannot be read is an `ERROR`. The run under review that fails the same rule (another
    event or head repository) is an `ERROR`: no approval. The fork rule protects the
-   reviewer only once `<A>` contains this check's commit (before the first publish: the commit the owner read in full). `repairbase`
+   reviewer only once `<A>` contains this check's commit (before the first publish: the commit the owner read whole). `repairbase`
    stays on branch only, so a fork re-run (attempt 2 or later) can block recovery R2: the tool stops with an `ERROR` at that run when its attempt 1 had a job named `sign`
    that succeeded, when a job of attempt 1 cannot be found, when a job names an invalid attempt number, or when a `sign` or `upload` job of a later attempt concluded success (the "Refuse a re-run" row of the failure table); the block lasts until the owner deletes that run (fail closed). Exit 0: `<A>` found, status `ahead` or `identical`; 1: `NO APPROVAL`, `NOT A FIRST
    PUBLISH` (step 4) or `ERROR` (a
@@ -398,7 +409,7 @@ run page).
    ("When a run is red", the `Refuse a re-run` row). The tool is a convenience: confirm on `<A>`'s run page that the `index`
    approval shown is your own.
    The tool checks that the `<A>` it prints is the trusted worktree's commit (`A MATCHES TRUSTED HEAD`); with `FIRST PUBLISH` it
-   prints `TRUSTED HEAD <T>`, and that `<T>` is `<X>`, the newest `read in full` record, stays the owner's check. When `<A>` is not
+   prints `TRUSTED HEAD <T>`, and that `<T>` is `<X>`, the newest reading record, stays the owner's check. When `<A>` is not
    `<T>`, the tool decides by the recovery below: if verify-run would pass for `<A>`, the worktree was not moved after the last
    approved run (no approval: the coordinator runs `tools/verify-run.mjs` for that run, "Publishing" step 4, moves the worktree on
    its `VERIFIED` line, then starts again at step 1); otherwise the run is unverified or failed, and only the recovery's cases go on.
@@ -459,22 +470,21 @@ run page).
    ledger's first line (written by the first verify-run after the rollout, with `--first`), the live `generated` must equal the one
    in the run summary of `<A>`'s run. The ledger is on the workstation and agent-writable ("Known residuals"). The Discord head log
    of the uptime Worker stays as a notice, not a gate: only a repair run is checked against it (step 6).
-   The owner's `read in full` message is recorded by the coordinator: for each commit he has read (step 4 below; "Owner steps before
-   the first production publish", step 0) he says "read in full <40 hex>" in his chat with the coordinator, which records it
-   (`work_state` and the handoff of the next run). The 40 hex digits are required: a prefix is not enough, and the coordinator records
-   nothing else.
+   **The reading record** (step 4 below; "Owner steps before the first production publish", step 0): when the owner has read a
+   commit whole he says so in his chat with the coordinator, in his own words. The coordinator records it with the full 40-hex id of
+   the commit it handed over (`work_state` and the handoff of the next run), and nothing he did not say. He types no hash.
 4. **First publish only** (the tool says `FIRST PUBLISH`, there is no `<A>`): allowed only while no run of the
    GitHub history has a successful `sign` (a signed head may have gone live, as recovery R2 counts it) and the ledger
    `~/.local/state/eve-cyno/plugins-verified.tsv` has no line. After such a run, or with a ledger line, a run that calls itself a
    first publish means **no approval**. When GitHub shows such a run but none with a successful `upload`, the tool says `NOT A FIRST
    PUBLISH`: then only a repair run (`repair: true`, step 6) may be approved, read as this step says, since there is no `<A>`
    (once that run is 90 days old, not even that: "Recovery R2", a dead end at 90 days). In place of `<A>`, the base is `<X>`, the
-   newest `read in full <X>` record, at which the trusted worktree stands (step 2 checked it). Unless `<B>` is
-   `<X>`, read `<B>` in full in the order of "Owner steps before the first production publish", step 0, with `<B>` as `<Y>`: the
+   newest reading record, at which the trusted worktree stands (step 2 checked it). Unless `<B>` is
+   `<X>`, read all of `<B>` in the order of "Owner steps before the first production publish", step 0, with `<B>` as `<Y>`: the
    compare status of `<X>` to `<B>` `ahead` or `identical`, and every change of
    `https://github.com/eve-cyno/plugins/compare/<X>...<B>` other than the `entries/<id>.json` files, `revoked.json` and `vendor/`,
    `package-lock.json` included; then the coordinator runs the vendor check of step 0.2 there for `<B>` from the unmoved worktree
-   (still at `<X>`) and hands over its output; then you read `vendor/` against that output and say "read in full <B>" (all 40 hex) to the coordinator.
+   (still at `<X>`) and hands over its output; then you read `vendor/` against that output and tell the coordinator that you have read it.
    Only then does the coordinator move the worktree to `<B>` ("Roles"), and steps 1 and 2 run again from it. For a first publish
    this reading is step 5.
 5. **Check the direction, open the two links, then read what the range needs** (after `FIRST PUBLISH`, step 4 is this step).
@@ -487,7 +497,7 @@ run page).
    or `A FAILED`) the two links are `<T>`'s run page and the compare view `<T>...<B>`, and every `<A>...<B>` in this step reads
    `<T>...<B>`: the tool reads the range from `<T>`.
    In the rollout bootstrap (`ROLLOUT <A> <T>`, once, "Once: the rollout of the plugins flow") the two links are `<A>`'s run
-   page and the compare view `<T>...<B>`, with one line that `<T>` is the merge the owner read in full; every `<A>...<B>` in
+   page and the compare view `<T>...<B>`, with one line that `<T>` is the merge the owner read whole; every `<A>...<B>` in
    this step reads `<T>...<B>`.
    **Third-party entries and revocations, whatever the `RANGE` line.** When step 2 printed `NOTE third-party entries in range:
    <ids>`, or the file list shows `revoked.json`, the owner reads each entry the `NOTE` names and every revocation in the range in
@@ -566,15 +576,15 @@ below. O1 is the owner's alone.
    and adds the trusted worktree at it without installing anything (`git -C <checkout> worktree add --detach
    ../eve-cyno-plugins-trusted <X>`). Before he reads, the owner compares the 40-hex `<X>` the coordinator printed with the head of `main` on github.com
    (`https://github.com/eve-cyno/plugins/commits/main`); for a later commit `<Y>` (read as `<B>` at an approval), with the commit its run
-   page shows, not `main`'s head, which may have moved on; any difference: no "read in full". Then the owner reads `<X>` in full, in this order. The same order reads a later commit `<Y>`
-   in full ("Before every index and mirror approval", step 4), with `<Y>` in place of `<X>` and the compare view from `<T>`, the
-   unmoved trusted worktree's HEAD (the newest `read in full` commit, or `<A>`), in place of every file:
+   page shows, not `main`'s head, which may have moved on; any difference: no reading record. Then the owner reads all of `<X>`, in this order. The same order reads all of a later commit
+   `<Y>` ("Before every index and mirror approval", step 4), with `<Y>` in place of `<X>` and the compare view from `<T>`, the
+   unmoved trusted worktree's HEAD (the newest commit with a reading record, or `<A>`), in place of every file:
    1. The owner reads every file at `<X>` (`https://github.com/eve-cyno/plugins/tree/<X>`) other than the `entries/<id>.json`
       files, `revoked.json` and `vendor/`: tools, workflows, `package.json`, `package-lock.json`, any `.npmrc`, schemas, docs. For
       `<Y>`: the compare status of `<T>` to `<Y>` is `ahead` or `identical`, and he reads every such change of
       `https://github.com/eve-cyno/plugins/compare/<T>...<Y>`.
    2. **The vendor check.** The worktree does not move: for `<Y>` it stays at `<T>`, the commit whose code the owner read last (the
-      newest `read in full` commit, or `<A>`), and the commit under review is only read, as a tree written into a new empty folder
+      newest commit with a reading record, or `<A>`), and the commit under review is only read, as a tree written into a new empty folder
       `<tree>` outside every repository. The coordinator reads the desktop commit `<D>` that `<tree>/vendor/eve-cyno-host/MANIFEST.json`
       names (`desktop.commit`, 40 hex; read as data, nothing of `<tree>` runs), and runs in a shell in `<checkout>`. npm never
       runs in `<checkout>`: the first line is a subshell that enters the trusted worktree, and `npm ci` runs there:
@@ -593,12 +603,12 @@ below. O1 is the owner's alone.
       `base-tree.mjs` and this check load no vendored module; no other tool runs from the worktree until the owner has read
       `vendor/`. For `<Y>`, a change to `tools/vendor-host.mjs`, `tools/base-tree.mjs`, `tools/lib/basetree.mjs` or `tools/lib/gitsafe.mjs`
       lands in a commit range with no `vendor/` change: the owner reads it in full and the worktree moves to it; only then does a
-      `vendor/` change follow, checked by the moved worktree's tools. A range that holds both means no `read in full` record.
+      `vendor/` change follow, checked by the moved worktree's tools. A range that holds both means no reading record.
    3. The owner reads `vendor/` against that output: the check passes (`<D>` is on desktop `main`, and no difference from a fresh
       make; ruling R5: being on desktop `main` is the acceptance, and at an approval a `RANGE VENDOR` with a `PASS` needs no vendor
-      reading, step 5). Any doubt, or a failed check: no "read in full" (for `<X>`, the coordinator removes
+      reading, step 5). Any doubt, or a failed check: no reading record (for `<X>`, the coordinator removes
       the worktree).
-   4. He says "read in full <X>" (all 40 hex) in his chat with the coordinator, which records it ("Before every index and mirror
+   4. He says in his chat with the coordinator that he has read it, and the coordinator records it with `<X>` ("Before every index and mirror
       approval", step 3). Until the first production run whose `sign` and `upload` succeeded, the newest such record names the
       trusted worktree's commit. For `<Y>`, the coordinator moves the worktree to `<Y>` only after that record is made ("Roles").
 1. The environments exist with the settings above; the written confirmation in "One account" is filled in.
@@ -669,9 +679,9 @@ eve-cyno/plugins --ref main -f target=test`, and the owner approves `mirror`. Th
 
 ## Publishing
 
-1. Merge the entry pull requests locally on `main` and push them, one pull request at a time, only after the owner has said "merge"
-   for that pull request's head commit ("Roles"), or after `tools/auto-merge.mjs` printed `AUTO-MERGE ALLOWED` for that head
-   (step 4b), or, for an own pull request ("Roles"), after the owner's word to push or release it, and merge only the commits the checks ran on. `<checkout>` is the coordinator's
+1. Merge the entry pull requests locally on `main` and push them, one pull request at a time, only after `tools/auto-merge.mjs`
+   (step 4b) printed `AUTO-MERGE ALLOWED` for that head, or `OWN PR: merge on the release word` and the owner has said to release or
+   push it, or, for any other pull request, after the owner has said "merge" for its head commit ("Roles"), and merge only the commits the checks ran on. `<checkout>` is the coordinator's
    checkout where the merge happens, and the shell's folder; every `node` command runs the trusted worktree's copy
    (`node ../eve-cyno-plugins-trusted/tools/...`, "Roles"), never `<checkout>`'s. For pull request `<n>`:
    1. Read its head commit `<H>`: `gh pr view <n> --repo eve-cyno/plugins --json headRefOid --jq .headRefOid`.
@@ -695,7 +705,8 @@ eve-cyno/plugins --ref main -f target=test`, and the owner approves `mirror`. Th
 
       **4a, the scope, before the merge.** `node ../eve-cyno-plugins-trusted/tools/merge-scope.mjs --repo-dir <checkout> --base <B>
       --head <H> --merge-base` (what `<B>...<H>` shows; it reads git plumbing only and runs no code of the pull request). Its first
-      line names the merge base `<MB>`. The coordinator hands the owner the output and the link
+      line names the merge base `<MB>`. An own pull request ("Roles") goes on with step 4b and has no handoff here. For any other, the
+      coordinator hands the owner the output and the link
       `https://github.com/eve-cyno/plugins/compare/<MB>...<H>`, both as full commit ids: it shows the pull request's change at
       `<H>` and nowhere else. The owner reads there, never in "Files changed", which shows whatever head the pull request has by
       the time he looks (a force-push after step 3 changes that, not `<H>`).
@@ -708,8 +719,8 @@ eve-cyno/plugins --ref main -f target=test`, and the owner approves `mirror`. Th
         class is set on any change to an entry that is `firstParty` on either side: `NEEDS REVIEW identity first-party`).
       - The review class `wasm` (one `FLAG wasm C10` line per added version whose `plugin.json` sets `wasm: true`, naming its ways
         out or saying "no way out"): POLICY.md "Human review" holds every such version for a reading of that version, with or
-        without a way out, and the owner says "merge" (for a version of an own pull request, the coordinator reads and the owner
-        says to push or release: "First-party WebAssembly") only when all three rules below hold (plan dp4 W1, 3.2). The host cannot
+        without a way out, and the owner says "merge" (for a version of an own pull request, the coordinator reads and the owner's
+        word to release is enough: "First-party WebAssembly") only when all three rules below hold (plan dp4 W1, 3.2). The host cannot
         check R2 or R3; only this reading does.
         - **R2, the build source.** Every `.wasm` file in the archive is built from public source that the entry's `source`
           names, and that source holds the command that builds it. Build it from there (or read the build of a run that
@@ -752,12 +763,10 @@ eve-cyno/plugins --ref main -f target=test`, and the owner approves `mirror`. Th
       can make two with the same first 12 digits (48 bits, about 2^24 hashes), show the owner one and have the other merged. A
       "merge" counts only for the handoff it answers: every start again at step 1, for whatever reason and even with the same
       `<H>`, needs a new handoff of this step and a new "merge"; the coordinator never reuses an earlier one. No merge without
-      his "merge" unless `tools/auto-merge.mjs` printed AUTO-MERGE ALLOWED for that head. An own pull request ("Roles") has no
-      such handoff and no hex phrase: the owner's word to push or release it, said in the coordinator's chat, stands for them,
-      and the coordinator goes on with step 5 and step 5a exactly as written.
+      his "merge". All of this is for a pull request that is not an own one, or that holds a third-party entry: an own pull request
+      ("Roles") has no such handoff and no hex phrase.
 
-      **4b, auto-merge, for a pull request the project opened.** Before the handoff of step 4a, the coordinator runs, after steps
-      1 to 4:
+      **4b, the verdict.** The coordinator runs, after steps 1 to 4 and before any handoff of step 4a:
 
       ```
       node ../eve-cyno-plugins-trusted/tools/auto-merge.mjs --pr <n> --repo-dir <checkout> --head <H> [--desktop-dir <desktop checkout>] [--wasm-comments]
@@ -770,14 +779,14 @@ eve-cyno/plugins --ref main -f target=test`, and the owner approves `mirror`. Th
       differ, treats the run as an `ERROR` whatever its last line says. The tool itself refuses (`ERROR`) a `--repo-dir` that is
       the trusted worktree itself and a `<T>` that is not an ancestor of `main` in `<checkout>`. The guard is running the trusted
       worktree's path (`node ../eve-cyno-plugins-trusted/tools/auto-merge.mjs`, never `<checkout>`'s copy); the `TRUSTED HEAD`
-      comparison catches a run of another checkout or another commit. It never merges, pushes, fetches or comments. It allows a merge only when all of these
+      comparison catches a run of another checkout or another commit. It never merges, pushes, fetches or comments. It prints `AUTO-MERGE ALLOWED` only when all of these
       hold: the pull request is open, into `main`, at head `<H>`, from `eve-cyno/plugins`, and its author is the required reviewer
       of environment `index` (the project account, compared in memory, never printed); `FETCH_HEAD` is `<H>` and `main` is
       `origin/main` (`<B>`); the scope is `ENTRIES-ONLY`, or `VENDOR-ONLY` on `<B>` itself with no desktop downgrade and a passing
       vendor check of `<H>`'s tree; no entry is removed, every changed entry is `firstParty` at `<H>` and at the merge base (and
       the same at `<B>`), `revoked.json` is unchanged, the version rules pass, `source` and `provenance` are unchanged, and a
       first-party description keeps its disclaimer; the `checks` job of the newest check run succeeded on `<B>`, and the `review`
-      job of that run succeeded (a red, skipped or missing `review` job is an `OWNER MERGE` reason, `review job not green`); the review
+      job of that run succeeded (a red, skipped or missing `review` job is a reason in the verdict, `review job not green`); the review
       classes, recomputed by the trusted `check.mjs review` on the trees of `<B>` and `<H>`, are only `new`, `first-party`,
       `maintenance` (vendor-only) and `wasm` (with `--wasm-comments` and a `WASM-CHECK PASS` comment of the project account for
       each flagged version); and the owner's login and id are written nowhere in `<H>`. Its last line, and what the coordinator
@@ -785,17 +794,27 @@ eve-cyno/plugins --ref main -f target=test`, and the owner approves `mirror`. Th
       - `AUTO-MERGE ALLOWED <H> onto <B> (ENTRIES-ONLY|VENDOR-ONLY)` (exit 0): no handoff and no "merge"; the coordinator goes on
         with step 5 and step 5a exactly as written (the merge, its parents, the `pull/<n>/merge` tree, `merge-scope --read`, the
         identity check), and any failure there resets as written. A head that moves afterwards needs a new run of this tool.
+      - `OWN PR: merge on the release word (checks green for <H> onto <B>...)` (exit 4): an own pull request ("Roles") that needs
+        the owner's word: a review class such as `wasm`, `revoked`, `identity` or `lift`, a revocation, a changed `source` or
+        `provenance`, or a change outside `entries/`. The `NOTE` lines above it name which. Once he has said to release or push it,
+        in any words, the coordinator goes on with step 5 and step 5a exactly as written. The coordinator tells him what is in it
+        and asks for no phrase and no hash. For a tool or workflow change the line ends `independent review recorded`; for a
+        `wasm` version without a `WASM-CHECK PASS` comment it names the version whose R2 and R3 reading the coordinator records in a
+        comment first.
+      - `OWN PR: NOT READY <reason>; <reason>...` (exit 5): something failed: a job that is not green, a base that moved, a version
+        rule, a removed entry, a dropped disclaimer, a failed vendor or wasm check, or no `REVIEW PASS <H>` on record for a tool or
+        workflow change. The coordinator fixes the cause and starts again at step 1. The owner's word does not go past it.
       - `OWNER MERGE <reason>; <reason>...` (exit 3): the owner's path of step 4a, unchanged, with this line in the handoff: he
-        reads and says "merge" with the 40 hex digits, or not (an own pull request waits for the owner's word to push or release
-        instead, "Roles"). Every third-party entry, every change to `tools/`, the workflows,
-        `package*.json` or the schemas, every revocation and every pull request the project did not open ends here.
+        reads and says "merge" with the 40 hex digits, or not. Every pull request of another account or from a fork ends here, and
+        every third-party entry.
       - `ERROR: <one line>` (exit 1) or a usage line (exit 2): no merge; the cause is fixed and the run starts again at step 1. An
         `ERROR` never turns into an owner merge by itself.
    5. Merge `<H>` with a merge commit (`git merge --no-ff <H>`), then confirm `git rev-parse HEAD^1` is `<B>` and
       `git rev-parse HEAD^2` is `<H>`. Then `git fetch origin pull/<n>/merge`: `git rev-parse FETCH_HEAD` must still be `<M>`, and
       `git rev-parse HEAD^{tree}` must equal `git rev-parse FETCH_HEAD^{tree}`: the merged files are the files the jobs checked.
       This check is never skipped. When GitHub serves another merge commit (`<M>` moved: a push to the pull request or to `main`),
-      or the trees differ: `git reset --hard <B>`, do not push, and start again at step 1 (with a new "merge", step 4a, or a new word to push or release for an own pull request).
+      or the trees differ: `git reset --hard <B>`, do not push, and start again at step 1 (with a new "merge", step 4a; an own pull request needs a new run of step 4b, and the owner's word to release stands as long as the change is
+      the one he was told about).
 
       **5a, the scope of the merge, before the push.** `node ../eve-cyno-plugins-trusted/tools/merge-scope.mjs --repo-dir
       <checkout> --base <B> --head HEAD --read <H>` (what the merge commit changes on `<B>`, its first parent). With `--read`, the
@@ -893,13 +912,13 @@ keeps the owner's reading of step 4a.
    last non-empty line of a comment counts. `tools/auto-merge.mjs` reads, per flagged version, the newest verdict line of the
    project account's comments that names that `<id>@<version>` (`WASM-CHECK PASS`, `WASM-CHECK FAIL`, `NOT FIRST PARTY` or
    `ERROR:`), and passes the class only when it is the `PASS` line with the version's archive SHA-256: a newer non-`PASS` verdict
-   withdraws an older `PASS`. Any other verdict sends the pull request to the owner (`OWNER MERGE`); an own pull request stays with the coordinator, who reads
-   the `FAIL` lines himself, fixes the cause or reads R2 and R3 as in step 4a, records the reading in a pull request comment, and
-   pushes on the owner's word to push or release.
+   withdraws an older `PASS`. For an own pull request a `FAIL`, `NOT FIRST PARTY` or `ERROR:` line is `NOT READY`: the coordinator fixes the cause and runs the
+   check again. With no verdict line at all, or without `--wasm-comments`, the verdict is the release word and names the version: the
+   coordinator reads R2 and R3 as in step 4a and records the reading in a pull request comment before the merge.
 
 What it does not prove (the tool's header has the full list): that `--built` came from the named source; the coordinator's own
 build is the only provenance. R3 is a text heuristic that guards our own code against mistakes, not against an obfuscating or
-hostile author. Its `with (` rule can FAIL on prose in a script; that sends the release to the owner, never past him. A Worker
+hostile author. Its `with (` rule can FAIL on prose in a script; that stops the release until the cause is fixed. A Worker
 created from a non-literal URL is listed as a note, not a FAIL, and that is acceptable only while the plugin CSP of the desktop
 host sets no `worker-src`.
 
@@ -931,9 +950,9 @@ host sets no `worker-src`.
 1. A report arrives (Discord, in-game, or a finding of ours).
 2. The owner, or a maintainer acting for him, opens a pull request `revoke <id> <versions>` with the entry in `revoked.json`; check C15
    reads it.
-3. The owner says "merge" with the 40-hex `<H>` of the pull request, as for every index pull request ("Roles"), and the coordinator merges
-   it locally at once, as in "Publishing" step 1 (the merged commits are the ones `check.yml` ran on; a revocation is always
-   `OWNER MERGE`, never auto-merged). The coordinator dispatches `publish.yml` (`target: production`) and announces it; the owner
+3. The owner says to release it, and the coordinator merges it locally at once, as in "Publishing" step 1 (the merged commits are the
+   ones `check.yml` ran on; our own revocation is never auto-merged, its verdict is `OWN PR: merge on the release word`; one from
+   another account keeps the "merge" of step 4a). The coordinator dispatches `publish.yml` (`target: production`) and announces it; the owner
    approves `index` and `mirror` once, in one dialog, after the steps above. Then "Publishing" step 4. The summary's
    "revocations added" line is a convenience. A bad first-party version is revoked, never only unlisted (POLICY.md).
 4. Apps apply it at their next check (at most 4 hours) or next start; a revoked plugin is disabled at once with a notice and keeps its
@@ -1056,16 +1075,18 @@ Everything else is the coordinator's, run with the trusted worktree's tools.
   - open `<A>`'s run page and the compare file list `<A>...<B>` from the approval message (step 5 of "Before every index and
     mirror approval", ruling R7);
   - approve `index` and `mirror` in one dialog on GitHub Mobile (step 7 there);
-  - read in full anything a `RANGE OWNER` line names;
+  - read everything a `RANGE OWNER` line names;
   - read the entries a `NOTE third-party entries in range` line names, and every revocation in the range, in the run summary
     and the pull request (step 5 there).
-- **Per third-party, tool or workflow pull request, revocation, or any other `OWNER MERGE` (not an own pull request, "Roles"):** read it at the compare link of
+- **Per own pull request ("Roles"), of any kind:** say that it may be released or pushed, in any words. No phrase, no hash.
+- **Per pull request of another account or a fork, or with a third-party entry (`OWNER MERGE`):** read it at the compare link of
   "Publishing" step 4a and say "merge" with the 40 hex digits of its head, or not.
 - **Per third-party WebAssembly version:** read R2 and R3 ("Publishing" step 4a).
 - **Per repair run:** check the candidates against the uptime Worker's Discord posts (step 6 of "Before every index and mirror
   approval", ruling R3).
 
-**Once: the rollout of the plugins flow**, in this order; no step starts before the one above it has ended:
+**Once: the rollout of the plugins flow** (history: written 2026-12-07, ended with the ledger's first line, 2026-12-09; the phrases in
+it are no longer asked for), in this order; no step starts before the one above it has ended:
 
 1. **Merge the plugins-flow pull request.** It changes tools and workflows, so `merge-scope` prints `SCOPE OWNER` ("Publishing",
    step 4a): the owner reads every change at the compare link and says "merge" with the 40 hex digits of its head, or not. The
@@ -1155,6 +1176,12 @@ any tool change is. The ledger is written only by verify-run, never by hand, and
   exists and `<A>`'s run has the old workflow shape ("Once: the rollout of the plugins flow"); without it the recovery refuses
   every run after the trusted worktree moves to that merge.
 
+- 2026-12-26, owner decision: no typed phrase and no hash for any own pull request. `tools/auto-merge.mjs` answers `OWN PR: merge on
+  the release word` or `OWN PR: NOT READY` where it said `OWNER MERGE` for wasm entries, plugins with a revoked version, our own
+  revocations and changes to tools, workflows, schemas and documents. A tool or workflow change needs a recorded independent review
+  (`REVIEW PASS <H>`) in place of the owner's reading. The reading of a whole commit (first publish) is recorded from the owner's own
+  words. Pull requests of other accounts and forks, third-party entries, and the approvals of `index` and `mirror` are unchanged.
+
 ## Known residuals
 
 Found in review, accepted, and named here so nobody counts on more than the tools give:
@@ -1174,7 +1201,7 @@ Found in review, accepted, and named here so nobody counts on more than the tool
 - The uptime Worker's Discord posts record live heads only (owner decision 2026-11-20, replacing the owner's hand-kept list; infra
   `d4589af`), and since 2026-12-07 they gate repair runs only. A run whose `sign` succeeded but whose `upload` failed never reaches
   them or the ledger, so for those runs the GitHub run page is the only record, and the agents' token (Actions write) can delete
-  runs. The `read in full` records are the coordinator's, from the owner's chat message, not the channel's. Neither the channel nor
+  runs. The reading records are the coordinator's, from the owner's chat message, not the channel's. Neither the channel nor
   the ledger records approvals: who approved is read on GitHub.
 - The ledger `~/.local/state/eve-cyno/plugins-verified.tsv` is on the workstation and agent-writable; the Discord channel was
   outside the agents' reach. A replay of an older verified head between releases is seen only at the next `verify-run` or the next
@@ -1184,6 +1211,8 @@ Found in review, accepted, and named here so nobody counts on more than the tool
 - A lying or prompt-injected coordinator can merge, dispatch, move the trusted worktree or edit the ledger, as it could push over
   SSH before ("One account"); only the owner's own reading on GitHub (`<A>`'s run page, the compare file list, `RANGE OWNER`) and
   his phone approval are barriers.
+- `REVIEW PASS <H>` is a comment of the project account, which the coordinator writes too: `tools/auto-merge.mjs` proves that it exists
+  for that head, not that the reviewer was independent. The owner's reading of `RANGE OWNER` before the approval stays the check on it.
 - `tools/wasm-check.mjs` is a text heuristic: an obfuscated load can pass it ("First-party WebAssembly").
 - With one approval for both environments the owner cannot stop between `sign` and `upload`; `upload` runs only after `SIGNED`,
   and `upload.mjs` verifies the signature with the pinned key.

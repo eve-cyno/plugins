@@ -31,7 +31,7 @@
 // reviewers' logins or ids.
 // Caveat: trustedHead proves the tracked files of the trusted worktree only. Ignored files are not looked at, node_modules above
 // all, and this tool loads ajv and semver from there (through tools/lib/indexbuild.mjs and tools/lib/entries.mjs): <T> is no proof
-// of those packages; the worktree's own npm ci --ignore-scripts after the owner read the lock is.
+// of those packages; the worktree's own npm ci --ignore-scripts from a reviewed lock is.
 // approved-base.mjs runs these checks read-only (readOnly: no ledger line, no move commands) for <A> when <A> is not <T>, and reads
 // the verdict's reason (see verifyRun) to tell a run it may go on from (option 1) from one that stops.
 // Exit 0: PASS; 1: FAIL: <reason> (a check did not hold) or ERROR: <reason> (something could not be read); 2: usage.
