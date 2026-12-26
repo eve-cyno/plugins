@@ -37,7 +37,7 @@ The same answers give the same bytes: nothing in the output depends on the clock
 ## What it writes
 
 `plugin.json` (no permission, API range `^1.36`, one command and the tile action that runs it), `package.json` (private, TypeScript
-7.0.2 as the only dev dependency, scripts `build`, `test`, `pack`, `entry`, `check`), `tsconfig.json`, `src/main.ts`, `static/main.html`,
+7.1.2 as the only dev dependency, scripts `build`, `test`, `pack`, `entry`, `check`), `tsconfig.json`, `src/main.ts`, `static/main.html`,
 `static/style.css`, `test/manifest.test.mjs`, `entry/<id>.json`, a README for the new project, `.gitignore`, and
 `types/eve-cyno-plugin-api/` (the API's declarations and licence, copied from `sdk/vendor/plugin-api`).
 

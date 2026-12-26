@@ -118,13 +118,13 @@ test('render: the entry stub has the index fields and no provenance', () => {
   assert.match(e.versions[0].url, /^https:\/\//);
 });
 
-test('render: the generated package.json is private, builds with typescript 7.0.2 only', () => {
+test('render: the generated package.json is private, builds with typescript 7.1.2 only', () => {
   const p = JSON.parse(render(ANSWERS).get('package.json'));
   assert.equal(p.private, true);
   assert.equal(p.type, 'module');
   assert.ok(!('license' in p));
   assert.deepEqual(Object.keys(p.scripts).sort(), ['build', 'check', 'entry', 'pack', 'test']);
-  assert.deepEqual(p.devDependencies, { typescript: '7.0.2' });
+  assert.deepEqual(p.devDependencies, { typescript: '7.1.2' });
   assert.ok(!p.dependencies);
   assert.equal(p.version, '0.1.0');
 });
