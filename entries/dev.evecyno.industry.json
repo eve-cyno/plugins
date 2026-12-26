@@ -13,6 +13,67 @@
   "source": "https://github.com/eve-cyno/eve-cyno-data",
   "versions": [
     {
+      "version": "0.7.8",
+      "released": "2026-12-26",
+      "changes": "A plan for one character now waits for that character's free job slots, so it can show a later date than before: one Ishtar on one slot of each kind takes 13 days, not 6. The old date could not be reached in the game. Job times count the skills that shorten Tech II and capital component jobs by 1 % per level, also when long jobs are cut. The Longest job and Pace buttons show the job count their plan has; \"about\" marks an estimate. Copied and invented blueprints show their names. Existing projects: with several characters the finish can move once by some hours, because it now counts these skills. A one-character project keeps its old date until you re-plan it; if several characters are signed in, create it again.",
+      "engines": "^1.33",
+      "permissions": {
+        "characters": "all",
+        "esi": [
+          "esi-skills.read_skills.v1"
+        ],
+        "storage": {
+          "quotaMB": 20
+        },
+        "data": [
+          "market.hubs"
+        ],
+        "services": {
+          "assets.stock": "^1",
+          "assets.industry": "^1"
+        },
+        "optional": {
+          "esi": [
+            "esi-universe.read_structures.v1",
+            "esi-corporations.read_structures.v1",
+            "esi-assets.read_corporation_assets.v1",
+            "esi-markets.structure_markets.v1",
+            "esi-location.read_location.v1"
+          ],
+          "notifications": true
+        }
+      },
+      "url": "https://downloads.eve-cyno.dev/plugins/dev.evecyno.industry/0.7.8/dev.evecyno.industry-0.7.8.zip",
+      "sha256": "2fc6413a9ed26328af9324f3106d29e6ebb6c75576c35507cc347a7ff18b5370",
+      "size": 9975579,
+      "screenshots": [
+        {
+          "path": "shots/01-what.webp",
+          "caption": "Start a project by naming what you want to build, or paste a list.",
+          "width": 1272,
+          "height": 560,
+          "size": 22292,
+          "sha256": "6763b4988fc26d5674b2af9f5abd0b61c2c0d2162d60ff15260b654528ee5b1c"
+        },
+        {
+          "path": "shots/02-build-or-buy.webp",
+          "caption": "See the whole plan on one time lane, change the pace or the longest job, and build or buy each group.",
+          "width": 1272,
+          "height": 606,
+          "size": 83016,
+          "sha256": "187683a1a717ae9d0209690378fcd9499336160c8129e7be96551ec05f6c559c"
+        },
+        {
+          "path": "shots/03-materials.webp",
+          "caption": "See everything still to buy, priced from your market, and copy it as a multibuy.",
+          "width": 1260,
+          "height": 750,
+          "size": 39978,
+          "sha256": "8774476aedd53686fe18e3b82c6ba460a429bc4c4c36f48a707dcbb606d6ff98"
+        }
+      ]
+    },
+    {
       "version": "0.7.7",
       "released": "2026-12-26",
       "changes": "A project has one total: Build or buy, Review, the project card and the line after a re-price show the same amount. It includes the reaction formulas you have to buy and the minimum reward of small hauling contracts. Cards of existing projects change when you re-price or re-plan them, and the first re-price can raise the total. A reaction fully covered by stock no longer adds its formula. Build or buy and Review name what the total leaves out: formulas without a sell order, or all formulas when your blueprints could not be read from Assets. A formula in a corporation hangar still counts as one to buy. \"Your stock covers\" showed too small an amount when stock covered part of a material. When Assets does not answer, a project keeps its total and prices, and Industry says so. \"Longest chain\" on Review equals \"Done in\" on Build or buy. Review opens faster on large plans. Game data of 17 December: 33 new blueprints, and corrected materials for nine navy Synchronizers.",
