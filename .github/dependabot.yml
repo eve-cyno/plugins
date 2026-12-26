@@ -21,7 +21,7 @@ updates:
   # (tools/vendor-host.mjs).
 
   # Actions in .github/workflows (pinned by commit SHA; every update type in one PR). A workflow
-  # change must pass tools/check-workflows.mjs and the owner reads it in full before a publish run.
+  # change must pass tools/check-workflows.mjs and the owner reads it in full before the merge.
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:

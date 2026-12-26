@@ -10,6 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { after, describe, test } from 'node:test';
 import { DISCLAIMER, DISCLAIMERS, autoMerge, hasDisclaimer } from '../auto-merge.mjs';
+import { VENDOR_TOOLS } from '../approved-base.mjs';
 import { REVIEWER, envDoc, makeGhStub, stubEnv } from './ghstub.mjs';
 import { cacheArchive, manifest, pluginEntry, pluginZip, run as runTool, sha, version, writeTree } from './trees.mjs';
 
@@ -210,7 +211,7 @@ async function verdict(r, { args = [], desktop = false, vendorCheck, trustedDir 
   return { code, out: text, err: err.join('\n'), last, reasons, notes, calls: log() };
 }
 const because = (v, re) => assert.ok(v.reasons.some((x) => re.test(x)), `a reason matching ${re} in: ${v.last}\n${v.err}`);
-/** The strict path: not our own pull request, or a third-party entry. */
+/** The strict path: not our own pull request. */
 const strict = (v, re) => {
   assert.equal(v.code, 3, `${v.out}\n${v.err}`);
   assert.match(v.last, /^OWNER MERGE /);
@@ -386,7 +387,9 @@ describe('auto-merge.mjs: the strict path (OWNER MERGE, exit 3) and our own pull
     const missing = /^independent review of [0-9a-f]{40} not recorded \(a project-account comment whose last line is REVIEW PASS [0-9a-f]{40}\)$/;
     const user = { login: 'someone-else', id: 42 };
     for (const comments of [[], [comment(`REVIEW PASS ${r.B}`)], [comment(`REVIEW PASS ${r.H.slice(0, 12)}`)], [comment(`REVIEW PASS ${r.H}`, user)],
-      [comment(`REVIEW PASS ${r.H}\n\nbut see below`)], [comment(`REVIEW PASS ${r.H}`), comment(`finding\n\nREVIEW FAIL ${r.H}`)]]) {
+      [comment(`REVIEW PASS ${r.H}\n\nbut see below`)], [comment(`REVIEW PASS ${r.H}`), comment(`finding\n\nREVIEW FAIL ${r.H}`)],
+      ...['REVIEW FAIL', '**REVIEW FAIL**', '- review **fail**: see above', `REVIEW FAIL ${r.H.slice(0, 7)}`, `REVIEW FAIL ${r.B}`, 'So: REVIEW: FAIL.']
+        .map((l) => [comment(`REVIEW PASS ${r.H}`), comment(`finding\n\n${l}`), comment('thanks')])]) {
       const v = await verdict(r, { comments });
       refused(v, missing);
       assert.ok(v.last.includes(r.H), v.last);
@@ -396,8 +399,21 @@ describe('auto-merge.mjs: the strict path (OWNER MERGE, exit 3) and our own pull
     const r = repo({ head: TOOL });
     word(await verdict(r, { comments: [comment(`REVIEW FAIL ${r.H}`), comment(`read all of it\n\nREVIEW PASS ${r.H}\n`), comment('thanks')] }), r, /^scope OWNER tools\/x\.mjs$/, REVIEWED);
   });
+  test('AM-own-tool-stale-review: a review counts while main has not changed a path of its kind since the merge base', async () => {
+    const pass = (r) => ({ comments: [comment(`REVIEW PASS ${r.H}`)] });
+    for (const f of ['tools/y.mjs', 'tools/x.mjs', 'package.json', 'sdk/build.mjs', 'entries/.gitattributes']) {
+      const r = repo({ head: TOOL, later: { ...BASE, files: { ...vendorFiles(D0), [f]: '{}\n' } } });
+      const v = await verdict(r, pass(r));
+      refused(v, /^independent review of [0-9a-f]{40} is stale: main changed /);
+      assert.ok(v.last.includes(`main changed ${f} since the merge base`), v.last);
+    }
+    // An entry, a document or vendor/ merged to main in between leaves the review standing.
+    const r = repo({ head: { ...TOOL, entries: [THIRD] }, later: { ...NEW_FP, files: { ...vendorFiles(D1), 'docs/x.md': 'x\n', 'sdk/x.md': 'x\n' } } });
+    word(await verdict(r, pass(r)), r, /^scope OWNER tools\/x\.mjs$/, REVIEWED);
+  });
   test('AM-own-paths: which of our own changes need the recorded review', async () => {
-    for (const [f, needs] of [['docs/RUNBOOK.md', false], ['sdk/x.md', false], ['README.md', false], ['.github/workflows/check.yml', true],
+    for (const [f, needs] of [['docs/RUNBOOK.md', false], ['sdk/x.md', false], ['sdk/site/content/x.md', false], ['sdk/package-lock.json', true], ['sdk/create-plugin/lib/x.mjs', true],
+      ['sdk/.npmrc', true], ['sdk/x.md/y.mjs', true], ['README.md', false], ['.github/workflows/check.yml', true],
       ['.github/x.md', true], ['package.json', true], ['schemas/x.json', true], ['entries/.gitattributes', true], ['docs.mjs', true]]) {
       const r = repo({ head: { ...NEW_FP, files: { ...vendorFiles(D0), [f]: '{}\n' } } });
       const v = await verdict(r);
@@ -409,6 +425,14 @@ describe('auto-merge.mjs: the strict path (OWNER MERGE, exit 3) and our own pull
     refused(await verdict(r), /^vendor check not run$/);
     refused(await verdict(r, { desktop: true, vendorCheck: () => ({ code: 1, stdout: '' }) }), /^vendor check failed$/);
     word(await verdict(r, { desktop: true, vendorCheck: passVendor([]) }), r, /^scope OWNER /);
+  });
+  test('AM-own-vendor-tool: vendor/ next to a tool the vendor check runs is never merged, reviewed or not', async () => {
+    for (const f of VENDOR_TOOLS) {
+      const r = repo({ head: { ...NEW_FP, files: { ...vendorFiles(D1, 'module.exports = 2;\n'), [f]: 'export {};\n' } } });
+      const v = await verdict(r, { desktop: true, vendorCheck: passVendor([]), comments: [comment(`REVIEW PASS ${r.H}`)] });
+      refused(v, /^vendor\/ changed together with tools\//);
+      assert.deepEqual(v.reasons, [`vendor/ changed together with ${f}`]);
+    }
   });
   test('AM-own-revoked: a new version of our plugin that has a revoked version', async () => {
     const revoked = [{ id: FP, versions: ['0.9.0'], reason: 'Replaced.', date: '2026-12-23' }];
@@ -460,35 +484,54 @@ describe('auto-merge.mjs: the strict path (OWNER MERGE, exit 3) and our own pull
     const r = repo({ base: { entries: [THIRD], files: { ...vendorFiles(D0), [VMAN]: 'not json\n' } }, head: { entries: [THIRD], files: vendorFiles(D1) } });
     refused(await verdict(r, { desktop: true, vendorCheck: passVendor([]) }), /^vendor manifest missing or unreadable$/);
   });
-  test('AM-third-party: a changed third-party entry', async () => {
+  const READ = (id) => `, after the owner has read the third-party entry ${id}`;
+  const OTHER = pluginEntry([version('1.0.0', Buffer.from('another third-party archive'))], { id: 'dev.example.other', name: 'Other' });
+  const stranger = { user: { login: 'someone-else', id: 42, type: 'User' } };
+  test('AM-third-party: a changed third-party entry waits for the owner\'s reading, in his own words', async () => {
     const r = repo({ head: { entries: [{ ...THIRD, summary: 'Intel reports on a bigger map' }], files: vendorFiles(D0) } });
-    strict(await verdict(r), /^third-party entry dev\.example\.intel$/);
+    word(await verdict(r), r, /^third-party entry dev\.example\.intel$/, READ('dev.example.intel'));
+    strict(await verdict(r, { pr: stranger }), /^third-party entry dev\.example\.intel$/);
   });
-  test('AM-third-party-mixed: our own pull request that also holds a third-party entry is strict and names everything', async () => {
-    const other = pluginEntry([version('1.0.0', Buffer.from('another third-party archive'))], { id: 'dev.example.other', name: 'Other' });
-    const v = await verdict(repo({ head: { entries: [THIRD, other], files: { ...vendorFiles(D0), 'docs/x.md': 'x\n' } } }));
-    strict(v, /^third-party entry dev\.example\.other$/);
-    assert.match(v.last, /; scope OWNER docs\/x\.md/);
+  test('AM-third-party-mixed: a third-party entry in our own pull request waives no other check', async () => {
+    const r = repo({ head: { entries: [THIRD, OTHER], files: { ...vendorFiles(D0), 'tools/x.mjs': 'export {};\n' } } });
+    refused(await verdict(r), /^independent review of /);
+    const pass = [comment(`REVIEW PASS ${r.H}`)];
+    refused(await verdict(r, { comments: pass, checks: 'failure' }), /^checks not green on /);
+    word(await verdict(r, { comments: pass }), r, /^third-party entry dev\.example\.other$/, `${REVIEWED}${READ('dev.example.other')}`);
   });
   test('AM-third-party-new: a new entry that is not first-party', async () => {
-    const other = pluginEntry([version('1.0.0', Buffer.from('another third-party archive'))], { id: 'dev.example.other', name: 'Other' });
-    const r = repo({ head: { entries: [THIRD, other], files: vendorFiles(D0) } });
-    strict(await verdict(r), /^third-party entry dev\.example\.other$/);
+    const r = repo({ head: { entries: [THIRD, OTHER], files: vendorFiles(D0) } });
+    word(await verdict(r), r, /^third-party entry dev\.example\.other$/, READ('dev.example.other'));
+    strict(await verdict(r, { pr: stranger }), /^third-party entry dev\.example\.other$/);
   });
   test('AM-stale-entries: an entries-only branch behind a main that changed a non-entry path (review sees maintenance)', async () => {
     const r = repo({ head: NEW_FP, later: { ...BASE, files: { ...vendorFiles(D0), 'README.md': 'x\n' } } });
     word(await verdict(r), r, /^class maintenance$/);
   });
+  test('AM-third-party-wasm: NOT FIRST PARTY leaves a third-party version to the owner\'s reading, a FAIL does not', async () => {
+    const id = 'dev.example.wasm';
+    const zip = pluginZip(manifest({ id, name: 'Other', engines: { 'eve-cyno-api': W }, permissions: SEALED, wasm: true }));
+    cacheArchive(CACHE, zip);
+    const entry = pluginEntry([version('1.0.0', zip, { engines: W, permissions: SEALED })], { id, name: 'Other' });
+    const r = repo({ head: { entries: [THIRD, entry], files: vendorFiles(D0) } });
+    const tail = `${READ(id)}, after the R2 and R3 reading of ${id}@1.0.0 is recorded in a comment`;
+    const run = (...bodies) => verdict(r, { args: ['--wasm-comments'], comments: bodies.map((b) => comment(b)) });
+    word(await run(), r, /^class wasm /, tail);
+    word(await run(`NOT FIRST PARTY ${id}@1.0.0: the owner reads R2 and R3`), r, /^class wasm /, tail);
+    refused(await run(`WASM-CHECK FAIL ${id}@1.0.0: the archive is not readable`), /^class wasm /);
+  });
   test('AM-first-party-flip: firstParty set on an entry that is third-party at the merge base', async () => {
     const r = repo({ head: { entries: [{ ...THIRD, firstParty: true }], files: vendorFiles(D0) } });
-    strict(await verdict(r), /^third-party entry dev\.example\.intel$/);
+    word(await verdict(r), r, /^third-party entry dev\.example\.intel$/, READ('dev.example.intel'));
   });
   test('AM-first-party-dropped: firstParty dropped (false or absent) on an entry that is first-party at the merge base', async () => {
     for (const over of [{ firstParty: false }, { firstParty: undefined }]) {
       const head = fpEntry([VBUMP, V100], over);
       if (over.firstParty === undefined) delete head.firstParty;
       const r = repo({ base: FP_BASE, head: { entries: [THIRD, head], files: vendorFiles(D0) } });
-      strict(await verdict(r), /^third-party entry dev\.evecyno\.board$/);
+      const v = await verdict(r);
+      refused(v, /^review checks failed$/);
+      assert.deepEqual(v.notes, ['third-party entry dev.evecyno.board']);
     }
   });
   test('AM-removed: an entry removal (no review class flags it without --author)', async () => {

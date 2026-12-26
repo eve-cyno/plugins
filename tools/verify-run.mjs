@@ -161,7 +161,7 @@ async function laterUploads(u, opts, exceptRun = null, readOnly = false) {
     }
     const idle = ups.find((j) => !isObj(j) || !uploadStarted(j));
     if (idle) {
-      const owner = `stop; the owner decides (agree failed ${u.head_sha})`;
+      const owner = `stop; the owner decides (his yes to going on from ${u.head_sha})`;
       if (!isObj(idle)) return { wait: `${name} is later and one of its jobs cannot be read, so its upload may have started: ${owner}` };
       const state = `status ${oneLine(idle.status ?? 'none')}, conclusion ${oneLine(idle.conclusion ?? 'none')}`;
       if (idle.status === 'completed') {

@@ -35,7 +35,7 @@
 //   time-out, a 5xx, a 429, a rate limit), the run was cancelled after its upload, or a newer run's upload started: A UNVERIFIED <A>
 //   and verify-run's verdict line (option 1). Any other verdict: the
 //   verdict line and NO APPROVAL (stop: the owner decides), unless --owner-agreed names <A> exactly, after the owner's
-//   "agree failed <A>": A FAILED <A> and the verdict line. Going on prints T <T> with <T>'s run page (the ledger's newest line, read
+//   yes in his own words: A FAILED <A> and the verdict line. Going on prints T <T> with <T>'s run page (the ledger's newest line, read
 //   only from --ledger, default ~/.local/state/eve-cyno/plugins-verified.tsv), still checks compare <A>...<B>, and reads the range
 //   and the compare view from <T>: <T>...<B>. --owner-agreed that is not the current <A> is NO APPROVAL; it is never stored.
 // - the rollout bootstrap, once (docs/RUNBOOK.md, "Once: the rollout of the plugins flow"): with --rollout <T> (40 hex; never with
@@ -451,7 +451,7 @@ export async function approvedBase({ runId, env, repoDir = null, trustedDir = nu
  * `lines` (go on with the range <T>...<B>). <T> must be an ancestor of <A>, always; then verify-run runs read-only for <A> and its
  * reason decides (an unreadable verdict is read once more first): a pass is refused (verify it and move the trusted worktree first);
  * a local error stops, flag or not; option 1 (OPTION_1) prints A UNVERIFIED <A>; any other verdict stops, unless `ownerAgreed` is
- * <A> (the owner's "agree failed <A>"): then A FAILED <A>. Going on needs <T>'s run, named by the ledger's newest line, read now
+ * <A> (the owner's yes, in his own words): then A FAILED <A>. Going on needs <T>'s run, named by the ledger's newest line, read now
  * and on <T>, and <A>'s run_started_at: it prints LIVE FLOOR, the floor step 3 checks the live head against (after the generated of
  * <T>'s ledger line, at or after <A>'s run_started_at), which verify-run does not reach on every option-1 path.
  */
@@ -492,7 +492,7 @@ async function recover({ run, A, T, runId, env, repoDir, trustedDir, ledger, own
   } else {
     lines.push(verdict);
     return { stop: `NO APPROVAL: ${label(run)} at ${A} does not pass verify-run, and not for a reason the runbook lets a publish go on from: `
-      + `stop; the owner decides, and only the owner's "agree failed ${A}" lets --owner-agreed ${A} go on (docs/RUNBOOK.md)` };
+      + `stop; the owner decides, and only his yes, in his own words, lets --owner-agreed ${A} go on (docs/RUNBOOK.md)` };
   }
   const why = (w) => ({ stop: `NO APPROVAL: the run of the trusted HEAD ${T} cannot be identified: ${w}` });
   const n = newestVerified(ledger);
