@@ -126,7 +126,7 @@ const STEP_KEYS = Object.freeze(['continue-on-error', 'env', 'id', 'if', 'name',
  * action's pre-entrypoint), so an action anywhere in upload, after the wait too, runs before the wait has read sign.
  */
 const UPLOAD_CHECKOUT_USES = 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1';
-const UPLOAD_NODE_USES = 'actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1';
+const UPLOAD_NODE_USES = 'actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce';
 const UPLOAD_ACTIONS = Object.freeze([UPLOAD_CHECKOUT_USES, UPLOAD_NODE_USES, 'actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333']);
 /** C-WF13: upload's checkout and Set up Node, exactly, each with its whole pinned `uses` string. */
 const UPLOAD_CHECKOUT = Object.freeze({ name: "Check out the run's commit", uses: UPLOAD_CHECKOUT_USES, with: Object.freeze({ ref: SHA_EXPR, 'persist-credentials': 'false' }) });
@@ -160,7 +160,7 @@ const UPLOAD_STEPS = Object.freeze({
   'publish.yml': Object.freeze([
     ['Refuse a re-run', '8ea6e265a2443446ea87f4fddd360381ee7796e64f405200a9720653eea0112c'],
     ["Check out the run's commit", '257ab61338628698279724ef0f5a25b5546914bfad0673922994a941ab36fbf8'],
-    ['Set up Node', '17028e25c7bc3a02f7277be78d376b830a1a4302353c7e35fe29c5210a28ea93'],
+    ['Set up Node', '9d91fb43c49beb04ec113580cc20c23e7ab8081f7411559f75e9412edc60f024'],
     ['Wait for the signature', '612c2ded3bc61b4b791be2e87066d96a36b0a0f50d8e79b3bb6a4f1a9226ff30'],
     ['Install the pinned dependencies', 'f804a75c2a9e0a44c9aa6ba95309aefd85afa66c5c5eea2a2798bc92b2dbb97b'],
     ['Check the vendored host modules', '60dc36a0e7692502576a5e8145f2bb6b7a702f471b525c8e5b3820a7213b8496'],
@@ -175,7 +175,7 @@ const UPLOAD_STEPS = Object.freeze({
   'resign.yml': Object.freeze([
     ['Refuse a re-run', '8ea6e265a2443446ea87f4fddd360381ee7796e64f405200a9720653eea0112c'],
     ["Check out the run's commit", '257ab61338628698279724ef0f5a25b5546914bfad0673922994a941ab36fbf8'],
-    ['Set up Node', '17028e25c7bc3a02f7277be78d376b830a1a4302353c7e35fe29c5210a28ea93'],
+    ['Set up Node', '9d91fb43c49beb04ec113580cc20c23e7ab8081f7411559f75e9412edc60f024'],
     ['Wait for the signature', 'ccf16d897e4cc905642d244ca04467f2786ae9ac609f3dc821ad01740ee73e6e'],
     ['Install the pinned dependencies', 'f804a75c2a9e0a44c9aa6ba95309aefd85afa66c5c5eea2a2798bc92b2dbb97b'],
     ['Check the vendored host modules', '60dc36a0e7692502576a5e8145f2bb6b7a702f471b525c8e5b3820a7213b8496'],

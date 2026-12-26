@@ -4,7 +4,7 @@ Tools for people who write plugins for the EVE-Cyno desktop app: the plugin docs
 and a pinned copy of the plugin API. MIT licence (see `LICENSE`).
 
 Everything here needs Node 22.2 or newer. The site build needs nothing else. For the tests, run `npm ci` once at the repository root
-(the vendored host code the tests run needs its dependencies) and once in `sdk/`, which installs TypeScript 7.0.2, the version a
+(the vendored host code the tests run needs its dependencies) and once in `sdk/`, which installs TypeScript 7.1.2, the version a
 generated project builds with. That puts it in the npm cache, which the scaffold test installs it from, offline.
 
 ## What is here
@@ -57,5 +57,5 @@ From `sdk/`:
 
 It runs `node --test` on `site/test/`, `create-plugin/test/` and `test/`: the site build and every page's sources, the scaffold
 (including an end-to-end run of a generated project: install, build, test, pack, entry and the index checks) and the vendoring
-tool. The end-to-end scaffold test is skipped, with a message, only on a machine whose npm cache has no TypeScript 7.0.2 and where
+tool. The end-to-end scaffold test is skipped, with a message, only on a machine whose npm cache has no TypeScript 7.1.2 and where
 `npm ci` was not run in `sdk/`.
