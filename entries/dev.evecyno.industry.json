@@ -13,6 +13,75 @@
   "source": "https://github.com/eve-cyno/eve-cyno-data",
   "versions": [
     {
+      "version": "0.7.11",
+      "released": "2026-12-28",
+      "changes": "Totals of large plans now appear in seconds (needs EVE-Cyno desktop 0.8.0; on an older app this version works as before). Order books of the five trade hubs come from one file our server rebuilds every 15 minutes; prices are never read from a file older than 30 minutes. Everybody gets the same file, and the request names no hub, item or character. A Home market outside the hubs, and everything when our server is away, is read from the game (ESI), which takes longer. The page says how old its prices are and what reads them again. Review and the project card say when newer prices moved a total, and by how much. Re-price answers under its button every time. Create stores the total Review shows. Reaction formulas you do not own are always priced at sell orders, also at Jita buy, so such totals go up. Empty orders no longer count and hauling volumes come with the plugin, so a few other totals change a little when you re-price.",
+      "engines": "^1.33",
+      "permissions": {
+        "characters": "all",
+        "esi": [
+          "esi-skills.read_skills.v1"
+        ],
+        "storage": {
+          "quotaMB": 20
+        },
+        "data": [
+          "market.hubs"
+        ],
+        "services": {
+          "assets.stock": "^1",
+          "assets.industry": "^1"
+        },
+        "optional": {
+          "esi": [
+            "esi-universe.read_structures.v1",
+            "esi-corporations.read_structures.v1",
+            "esi-assets.read_corporation_assets.v1",
+            "esi-markets.structure_markets.v1",
+            "esi-location.read_location.v1"
+          ],
+          "notifications": true
+        }
+      },
+      "url": "https://downloads.eve-cyno.dev/plugins/dev.evecyno.industry/0.7.11/dev.evecyno.industry-0.7.11.zip",
+      "sha256": "f056977f7f1e16d723de8d2466734ff20ec16222fe3d265db460934905082116",
+      "size": 10240052,
+      "screenshots": [
+        {
+          "path": "shots/01-what.webp",
+          "caption": "Start a project by naming what you want to build, or paste a list.",
+          "width": 1272,
+          "height": 560,
+          "size": 22292,
+          "sha256": "cf9c6efd2924b2280c552894713b18da946bc3462eee4c8e611e20055e50394b"
+        },
+        {
+          "path": "shots/02-plan.webp",
+          "caption": "See the whole plan on one time lane, and change the pace or the longest job.",
+          "width": 1272,
+          "height": 558,
+          "size": 48512,
+          "sha256": "4315c7ed95157c85d278ae75dbdf8ce77db3810afea79c0fa96a4f56cad4aa14"
+        },
+        {
+          "path": "shots/03-build-or-buy.webp",
+          "caption": "Build or buy each group or item: the hint says what the switch saves and how it moves the finish.",
+          "width": 1272,
+          "height": 605,
+          "size": 82178,
+          "sha256": "17dd4cea5a2053b8ecf09c88e8d2d4a80ff37be169b8d46b458973968bbb4782"
+        },
+        {
+          "path": "shots/04-materials.webp",
+          "caption": "See everything still to buy, priced from your market, and copy it as a multibuy.",
+          "width": 1260,
+          "height": 673,
+          "size": 36450,
+          "sha256": "5482b24fdcf8561c1c632bd6d8f35ae4f41e32a120c1824f240f86c10d634c0a"
+        }
+      ]
+    },
+    {
       "version": "0.7.10",
       "released": "2026-12-27",
       "changes": "Totals made while some order books were not read are now marked: the card says \"Estimate\", the project's Prices page says how many prices are missing, and the new Re-price button reads them and clears it. Totals from 0.7.9 get no mark. New projects, re-plans and the timeline use the blueprints you own today: copies of different ME/TE, short copies and, in new projects, blueprints outside the ticked places (older projects keep ME 0 there). A quantity typed on Build or buy has Undo; Undo, Reset and whole-group Buy or Build put everything back. Home prices: one line says how many items use hub prices and why. With ESI down the page says what the total lacks, and prices come back by themselves. Plain words replace codes, Assist names skills, narrow windows fit. Older projects on short or mixed copies show an earlier finish; amounts change only when you re-price or re-plan. After 0.7.10 has opened your data, 0.7.9 refuses to open it; nothing is lost.",
