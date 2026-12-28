@@ -6,12 +6,63 @@
   "author": "EVE-Cyno",
   "firstParty": true,
   "summary": "Reads intel reports into a feed and map markers, warns you when hostiles come close, shows gate camps.",
-  "description": "Intel turns the intel you hand it into a feed and markers on the map. Paste a line, copy one while clipboard watching is on, or pick the chat channels it may read. Each line that names a system becomes a row and a marker; +12 draws twelve marks around the system, a symbol per ship class. Alarms fire for a channel report that opens a system or grows, and for an open report that comes near one of your characters or a home system: a toast with a sound up to 2 jumps, without sound up to 5. Actions answer on a click: Kills lists up to 10 kills of the last hour, Route draws a route from your nearest online character, Waypoint sets one autopilot waypoint. Three views read public gate-kill files: Gate camps, Route danger and Roam targets.\n\nWhat it never does: it never puts a pilot name or a word of chat on the map, in a toast or on the tile; it never stores a chat line; it never sends a line anywhere; it changes nothing in the game without a click; it never opens a link from a line.\n\nPermissions, each with its reason: the universe data pack (system names and regions), clipboard read (off until you turn it on), the chat logs of the channels you pick (the Marketplace install of this plugin is the one network plugin that may read chat; a manual copy or a development folder gets none), your selected characters and two ESI scopes for where your online characters are, the waypoint scope for the one click waypoint, network access to data.eve-cyno.dev for kills and the public gate files, notifications and background running so an alarm reaches you while you look at the game, and the Map service for the markers. Installing from the Marketplace asks you again for the channels, the character selection and any revoke you made while Intel shipped with the app. Uninstalling removes its stored choices.\n\nData from zKillboard killmails and the game's ESI; EVE Online and its data are the property of Fenris Creations. Not affiliated with Fenris Creations.",
+  "description": "Intel turns the intel you hand it into a feed and markers on the map. Paste a line, copy one while clipboard watching is on, or pick the chat channels it may read. Each line that names a system becomes a row and a marker; +12 draws twelve marks around the system, a symbol per ship class. Alarms fire for a channel report that opens a system or grows, and for an open report that comes near one of your characters or a home system: a toast with a sound up to 2 jumps, without sound up to 5. Actions answer on a click: Kills lists up to 10 kills of the last hour, Route draws a route from your nearest online character, Waypoint sets one autopilot waypoint. Three views read public gate-kill files: Gate camps, Route danger and Roam targets. Gate camps are drawn on the map from the first start; for that Intel downloads the public gate file about once a minute, and the switch in Gate camps turns the markers off for good.\n\nWhat it never does: it never puts a pilot name or a word of chat on the map, in a toast or on the tile; it never stores a chat line; it never sends a line anywhere; it changes nothing in the game without a click; it never opens a link from a line.\n\nPermissions, each with its reason: the universe data pack (system names and regions), clipboard read (off until you turn it on), the chat logs of the channels you pick (the Marketplace install of this plugin is the one network plugin that may read chat; a manual copy or a development folder gets none), your selected characters and two ESI scopes for where your online characters are, the waypoint scope for the one click waypoint, network access to data.eve-cyno.dev for kills and the public gate files, notifications and background running so an alarm reaches you while you look at the game, and the Map service for the markers. Installing from the Marketplace asks you again for the channels, the character selection and any revoke you made while Intel shipped with the app. Uninstalling removes its stored choices.\n\nData from zKillboard killmails and the game's ESI; EVE Online and its data are the property of Fenris Creations. Not affiliated with Fenris Creations.",
   "categories": [
     "intel"
   ],
   "source": null,
   "versions": [
+    {
+      "version": "0.2.3",
+      "released": "2026-12-29",
+      "changes": "Gate camps are on the map from the first start: systems with a fight, a likely camp or a gank on a gate get a marker, and its card shows how old the last kill is. The three Show on map switches (gate camps, route danger, roam targets) are now remembered after a restart. The Map's Layers list names the gate camps layer from the start, also when it is empty or off.",
+      "engines": "^1.28",
+      "permissions": {
+        "characters": "selected",
+        "esi": [
+          "esi-location.read_location.v1",
+          "esi-location.read_online.v1",
+          "esi-ui.write_waypoint.v1"
+        ],
+        "logs": [
+          "chatlogs"
+        ],
+        "data": [
+          "sde.universe"
+        ],
+        "clipboard": [
+          "read"
+        ],
+        "notifications": true,
+        "services": {
+          "evecyno.map": "^1"
+        },
+        "network": [
+          "https://data.eve-cyno.dev"
+        ]
+      },
+      "url": "https://downloads.eve-cyno.dev/plugins/dev.evecyno.intel/0.2.3/dev.evecyno.intel-0.2.3.zip",
+      "sha256": "f7f816d3fa200887ce2ae2d6fac1a4b6642d432da485fbaa42ecafc48ec0ed0d",
+      "size": 478199,
+      "screenshots": [
+        {
+          "path": "shots/01-feed.webp",
+          "caption": "Paste intel lines and the feed lists each report with its system, count and ships.",
+          "width": 760,
+          "height": 380,
+          "size": 23464,
+          "sha256": "3779eca73411f05992ad0099fca846475b85700e7ea96873949a411f7e3222fc"
+        },
+        {
+          "path": "shots/02-map.webp",
+          "caption": "Every report is a ring on the map at its system, so you see where the threat is.",
+          "width": 1000,
+          "height": 700,
+          "size": 31698,
+          "sha256": "d35cb8d492e789b2791f7e5e1112f688c04f0333f06fe479edeca6175611bc79"
+        }
+      ]
+    },
     {
       "version": "0.2.2",
       "released": "2026-12-26",
